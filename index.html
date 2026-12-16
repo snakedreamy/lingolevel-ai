@@ -5,41 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="only light" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>LingoLevel AI</title>  <!-- 标题默认英文 -->
-    <!-- 字体已自托管（@fontsource-variable/newsreader，见 src/main.tsx），无外部资源依赖 -->
-    <script>
-      // 主题的唯一真源：`lingolevel_theme`。没有显式选择时跟随系统主题。
-      (function () {
-        var KEY = 'lingolevel_theme';
-        var media = window.matchMedia('(prefers-color-scheme: dark)');
-        var stored = null;
-        try {
-          stored = window.localStorage.getItem(KEY);
-        } catch (e) { stored = null; }
-        var explicit = stored === 'light' || stored === 'dark' ? stored : null;
-        function apply(theme) {
-          document.documentElement.classList.toggle('dark', theme === 'dark');
-        }
-        apply(explicit || (media.matches ? 'dark' : 'light'));
-        window.__theme = {
-          get: function () { return explicit || (media.matches ? 'dark' : 'light'); },
-          set: function (theme) {
-            explicit = theme;
-            try { window.localStorage.setItem(KEY, theme); } catch (e) {}
-            apply(theme);
-          },
-          subscribe: function (listener) {
-            function handler(e) { if (!explicit) listener(e.matches ? 'dark' : 'light'); }
-            if (media.addEventListener) media.addEventListener('change', handler);
-            else media.addListener(handler);
-            return function () {
-              if (media.removeEventListener) media.removeEventListener('change', handler);
-              else media.removeListener(handler);
-            };
-          },
-        };
-      })();
-    </script>
+    <link rel="alternate icon" href="/favicon.ico" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>LingoLevel AI</title>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

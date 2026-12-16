@@ -1,26 +1,23 @@
-# Dependencies and generated files
+# Keep container build context minimal and never send local secrets into layers
+.git
+.github
+.env
+.env.*
 node_modules
 dist
 build
 coverage
-.cache
-.npm
-*.log
-
-# Local configuration and secrets
-.env*
-
-# Repository and development files
-.git
-.github
-.gitignore
-.dockerignore
-Dockerfile
-README.md
-LICENSE
+backend/target
+backend/generated
 docs
-
-# Editors, OS files, and local tooling
+tests
+__pycache__
+.venv
+*.log
+*.zip
+CLAUDE.md
+AGENTS.md
+PLAN.md
 .DS_Store
 .vscode
 .idea

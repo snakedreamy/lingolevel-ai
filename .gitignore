@@ -1,22 +1,36 @@
-# Dependencies and generated files
-node_modules/
-dist/
-build/
-coverage/
-*.tsbuildinfo
-*.log
-
-# Local configuration and secrets
-.env
-.env.*
-!.env.example
-
-# Editors, OS files, and local tooling
-.DS_Store
-.vscode/
-.idea/
+# Local workspace notes and AI rules (never committed)
+CLAUDE.md
+AGENTS.md
+PLAN.md
 .claude/
 .superpowers/
 .playwright-mcp/
-docs/
-CLAUDE.md
+
+# Rust build artifacts and generated curriculum bundle
+/backend/target/
+/backend/generated/
+
+# Frontend dependencies, build output, and test reports
+/node_modules/
+/dist/
+/build/
+/coverage/
+/test-results/
+/playwright-report/
+*.tsbuildinfo
+
+# Python test caches
+__pycache__/
+*.pyc
+.venv/
+
+# Local runtime configs, environment files, and logs (prevent credential leaks)
+.env
+.env.*
+!.env.example
+*.log
+
+# Editors and OS files
+.DS_Store
+.vscode/
+.idea/

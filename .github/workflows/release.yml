@@ -1,0 +1,385 @@
+name: Release & Container
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  web-dist:
+    name: Build Frontend Assets & Curriculum
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Verify licenses, tests & build SPA bundle
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run lint:licenses
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Upload built dist & curriculum artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-assets
+          path: |
+            dist/
+            backend/generated/
+          if-no-files-found: error
+
+  build-binaries:
+    name: Build Release Binary (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: web-dist
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+            musl: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: tar.gz
+            musl: true
+          - runner: macos-15-intel
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            musl: false
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            musl: false
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            musl: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install musl-tools on Linux
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+          key: ${{ matrix.target }}
+
+      - name: Download prebuilt dist & curriculum
+        uses: actions/download-artifact@v8
+        with:
+          name: web-assets
+          path: .
+
+      - name: Run host Rust test suite
+        if: matrix.target != 'aarch64-apple-darwin'
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path backend/Cargo.toml --locked
+
+      - name: Compile release single binary
+        shell: bash
+        env:
+          LINGOLEVEL_BUILD_COMMIT: ${{ github.sha }}
+          RUSTFLAGS: ${{ matrix.musl && '-C target-feature=+crt-static -C strip=symbols -D warnings' || '-C strip=symbols -D warnings' }}
+        run: |
+          SHORT_SHA="${LINGOLEVEL_BUILD_COMMIT:0:8}"
+          LINGOLEVEL_BUILD_COMMIT="${SHORT_SHA}" cargo build --manifest-path backend/Cargo.toml --release --locked --target "${{ matrix.target }}"
+
+      - name: Package release archive (Unix tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          PKG_NAME="lingolevel-${VERSION}-${{ matrix.target }}"
+          STAGE_DIR="dist-pkg/${PKG_NAME}"
+          mkdir -p "${STAGE_DIR}"
+          cp "backend/target/${{ matrix.target }}/release/lingolevel" "${STAGE_DIR}/lingolevel"
+          chmod 0755 "${STAGE_DIR}/lingolevel"
+          cp .env.example LICENSE README.md README.zh-CN.md "${STAGE_DIR}/"
+          mkdir -p release-out
+          tar -C dist-pkg -czf "release-out/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+
+      - name: Package release archive (Windows zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $Version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $PkgName = "lingolevel-$Version-${{ matrix.target }}"
+          $StageDir = Join-Path "dist-pkg" $PkgName
+          New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+          Copy-Item "backend/target/${{ matrix.target }}/release/lingolevel.exe" (Join-Path $StageDir "lingolevel.exe")
+          Copy-Item .env.example, LICENSE, README.md, README.zh-CN.md -Destination $StageDir
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          Compress-Archive -Path $StageDir -DestinationPath "release-out/$PkgName.zip" -Force
+
+      - name: Upload packaged binary archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: release-out/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release & Provenance
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-binaries
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist-release
+        run: sha256sum lingolevel-* > SHA256SUMS.txt
+
+      - name: Attest SLSA build provenance for release artifacts
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: 'dist-release/*'
+
+      - name: Create GitHub Release with official gh CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "LingoLevel AI ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            dist-release/*
+
+  build-container:
+    name: Build & Smoke-Test Native Container (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            arch_slug: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch_slug: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Normalize lowercase GHCR image name & short commit
+        id: vars
+        run: |
+          IMAGE_LOWER=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && ("${GITHUB_REF}" == "refs/heads/main" || "${GITHUB_REF}" == refs/tags/v*) ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: steps.vars.outputs.publish == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build local container image for smoke verification
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: lingolevel-local:smoke
+          build-args: |
+            LINGOLEVEL_BUILD_COMMIT=${{ steps.vars.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.title=lingolevel-ai
+            org.opencontainers.image.description=Self-hosted single-binary AI English coach with curriculum, cloze practice, and streaming tutor
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=container-${{ matrix.arch_slug }}
+          cache-to: type=gha,mode=max,scope=container-${{ matrix.arch_slug }}
+
+      - name: Smoke-test scratch container with --read-only rootfs
+        run: |
+          set -euo pipefail
+          docker run -d --read-only --cap-drop=ALL --name lingolevel-smoke \
+            -p 127.0.0.1:15999:59100 \
+            -e PROVIDER=openai \
+            -e OPENAI_API_KEY=sk-smoke-dummy \
+            -e OPENAI_BASE_URL=https://api.openai.com/v1 \
+            -e OPENAI_CHAT_MODEL=gpt-4o-mini \
+            -e OPENAI_ANALYZE_MODEL=gpt-4o-mini \
+            lingolevel-local:smoke
+          trap 'docker rm -f lingolevel-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:15999/healthz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          if ! curl -fsS http://127.0.0.1:15999/healthz; then
+            docker logs lingolevel-smoke || true
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:15999/api/server-config | grep -q '"provider":"openai"'
+          docker exec lingolevel-smoke /lingolevel --healthcheck
+
+      - name: Push verified container digest to GHCR
+        if: steps.vars.outputs.publish == 'true'
+        id: push_digest
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            LINGOLEVEL_BUILD_COMMIT=${{ steps.vars.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.title=lingolevel-ai
+            org.opencontainers.image.description=Self-hosted single-binary AI English coach with curriculum, cloze practice, and streaming tutor
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ steps.vars.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=container-${{ matrix.arch_slug }}
+
+      - name: Export pushed image digest
+        if: steps.vars.outputs.publish == 'true'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.push_digest.outputs.digest }}
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+
+      - name: Upload digest artifact
+        if: steps.vars.outputs.publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: container-digest-${{ matrix.arch_slug }}
+          path: digests/*
+          if-no-files-found: error
+
+  merge-container-manifest:
+    name: Publish Multi-Arch GHCR Manifest
+    if: always() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.build-container.result == 'success' && (needs.build-binaries.result == 'success' || needs.build-binaries.result == 'skipped')
+    needs: [build-container, build-binaries]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Normalize lowercase GHCR image name
+        id: vars
+        run: |
+          IMAGE_LOWER=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE_LOWER}" >> "$GITHUB_OUTPUT"
+
+      - name: Download per-arch digests
+        uses: actions/download-artifact@v8
+        with:
+          pattern: container-digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI metadata & version tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Create & push multi-arch manifest list
+        id: merge
+        working-directory: digests
+        env:
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$META_JSON") \
+            $(printf '${{ steps.vars.outputs.image }}@sha256:%s ' *)
+
+      - name: Inspect published multi-arch manifest digest
+        id: inspect
+        env:
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          FIRST_TAG=$(jq -r '.tags[0]' <<< "$META_JSON")
+          MANIFEST_DIGEST=$(docker buildx imagetools inspect "${FIRST_TAG}" --format "{{json .Manifest}}" | jq -r .digest)
+          echo "digest=${MANIFEST_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest container image provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.vars.outputs.image }}
+          subject-digest: ${{ steps.inspect.outputs.digest }}
+          push-to-registry: true

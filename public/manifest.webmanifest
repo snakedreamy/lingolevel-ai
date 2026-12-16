@@ -1,0 +1,23 @@
+{
+  "name": "LingoLevel AI",
+  "short_name": "LingoLevel",
+  "description": "面向中文学习者的自适应英语课程、填空训练与实时流式对话教练",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F1E8",
+  "theme_color": "#17573E",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.svg",
+      "sizes": "1024x1024",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

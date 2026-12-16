@@ -1,6 +1,3 @@
-// src/components/SystemLearning.tsx
-// 版式：一本编过页码的语法书。课程行以「§ + 序号」编码，课文例句用斜体衬线，
-// 完成度以墨绿实章标记——整屏像翻开的书页，而不是仪表盘。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, Check, CheckCircle2, Circle, Clock3,
@@ -10,44 +7,19 @@ import {
   CURRICULUM_REFERENCES, LEARNING_CONCEPTS, LEARNING_DOMAINS, LEARNING_LEVELS, LEARNING_ROUTES,
 } from '../data/learningCurriculum'
 import type { LearningConcept } from '../data/learningCurriculum'
-import type { LearningActivity, LearningLesson, MasteryDimension } from '../data/learningLessons'
+import type { LearningActivity, LearningLesson } from '../data/learningLessons'
+import {
+  DIMENSIONS, evaluateLearningAnswer, generateLearningPractice, scoreLesson,
+  type LearningEvaluationResult, type LearningPractice, type LessonResult,
+} from '../lib/learningPractice'
+import { normalizeAnswer } from '../lib/normalizeAnswer'
 import { useSystemLearning } from '../hooks/useSystemLearning'
 import type { ConceptLearningProgress } from '../hooks/useSystemLearning'
-import { evaluateLearningAnswer, generateLearningPractice } from '../lib/api'
-import type { LearningEvaluationResult } from '../lib/api'
-import { incrementStoredCounter, loadStoredJson, saveStoredJson } from '../lib/storage'
 import { Modal, useSpeech } from './ui'
 import type { AskPanel } from '../hooks/useAskPanel'
 import type { AskContext, ThinkingEffort } from '../types'
 
 type LearningView = 'home' | 'routes' | 'review'
-
-const DIMENSIONS: Array<{ id: MasteryDimension; label: string }> = [
-  { id: 'recognition', label: '识别' }, { id: 'understanding', label: '理解' },
-  { id: 'construction', label: '构建' }, { id: 'application', label: '运用' },
-]
-const PRACTICE_VARIETY_KEY = 'lingolevel_learning_practice_variety'
-const PRACTICE_HISTORY_KEY = 'lingolevel_learning_practice_history'
-
-function loadPracticeHistoryStore(): Record<string, string[]> {
-  const stored = loadStoredJson<unknown>(PRACTICE_HISTORY_KEY, null)
-  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return {}
-  const history: Record<string, string[]> = {}
-  for (const [conceptId, prompts] of Object.entries(stored)) {
-    if (!Array.isArray(prompts)) continue
-    history[conceptId] = prompts.filter((prompt): prompt is string => typeof prompt === 'string' && prompt.trim().length > 0).slice(-20)
-  }
-  return history
-}
-
-function loadPracticeHistory(conceptId: string): string[] {
-  return loadPracticeHistoryStore()[conceptId] ?? []
-}
-
-function savePracticeHistory(conceptId: string, prompts: string[]): void {
-  const history = loadPracticeHistoryStore()
-  saveStoredJson(PRACTICE_HISTORY_KEY, { ...history, [conceptId]: [...(history[conceptId] ?? []), ...prompts].slice(-20) })
-}
 
 function conceptIndex(concept: LearningConcept): number {
   return LEARNING_CONCEPTS.findIndex((item) => item.id === concept.id) + 1
@@ -178,13 +150,14 @@ function ReviewView({ dueReviews, getProgress, onOpenConcept }: { dueReviews: Co
   </div>
 }
 
-function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, ask, onComplete, onPageContextChange }: {
+/** Check bounded answers locally and send only open production for evaluation. */
+function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, onExplain, onComplete, onPageContextChange }: {
   activity: LearningActivity
   conceptId: string
   lesson: LearningLesson
   modelId: string
   thinkingEffort: ThinkingEffort
-  ask: AskPanel
+  onExplain: AskPanel['openAndAsk']
   onComplete: (score: number) => void
   onPageContextChange: (context: AskContext) => void
 }) {
@@ -205,7 +178,7 @@ function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, 
     source: 'learning',
     sourceLabel: `系统学习 · ${lesson.title}`,
     pageContent: [
-      `当前页面：AI 引导练习`,
+      `当前页面：本课练习`,
       `本课：${lesson.title}`,
       `本课目标：${lesson.objective}`,
       `当前练习：${JSON.stringify(activity)}`,
@@ -228,7 +201,10 @@ function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, 
       controllerRef.current = controller
       setIsChecking(true)
       try {
-        const evaluation = await evaluateLearningAnswer({ conceptId, activity, answer: inputValue.trim(), model: modelId || undefined, thinkingEffort: thinkingEffort || undefined }, controller.signal)
+        const evaluation = await evaluateLearningAnswer({
+          conceptId, activity, answer: inputValue.trim(), modelId, thinkingEffort,
+        }, controller.signal)
+        if (controller.signal.aborted) return
         setResult(evaluation)
         onComplete(evaluation.score)
       } catch {
@@ -244,8 +220,8 @@ function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, 
     if (activity.type === 'choice') { correct = selected === activity.answer; correction = activity.options[activity.answer] }
     if (activity.type === 'order') { correct = ordered.join(' ') === activity.answer.join(' '); correction = activity.answer.join(' ') }
     if (activity.type === 'input') {
-      const normalize = (value: string) => value.toLocaleLowerCase().trim().replace(/[’]/g, "'").replace(/[.!?,;:]+$/g, '')
-      correct = activity.answers.some((answer) => normalize(answer) === normalize(inputValue))
+      const normalizedInput = normalizeAnswer(inputValue)
+      correct = activity.answers.some((answer) => normalizeAnswer(answer) === normalizedInput)
       correction = activity.answers[0]
     }
     const evaluation = { score: correct ? 100 : 0, correct, feedback: activity.explanation, correction, nextStep: correct ? '继续到下一项，把同一规则迁移到新的语境。' : '先对照课程规则解释错误原因，再用正确形式重说一次。' }
@@ -261,24 +237,28 @@ function ActivityPlayer({ activity, conceptId, lesson, modelId, thinkingEffort, 
       {activity.type === 'apply' && <div><textarea value={inputValue} disabled={result !== null || isChecking} onChange={(event) => setInputValue(event.target.value)} placeholder="写下你自己的表达，AI 会依据本课规则评价" className="target-lang ui-input min-h-28 w-full resize-y p-3 text-sm" /><p className="mt-4 text-xs font-bold ui-text-muted">AI 将检查</p><ul className="mt-2 space-y-2">{activity.checklist.map((item) => <li key={item} className="flex items-start gap-2 text-xs ui-text-muted"><Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />{item}</li>)}</ul></div>}
     </div>
     {result === null ? <><button type="button" disabled={!canSubmit || isChecking} onClick={() => { void submit() }} className="ui-btn ui-btn-primary ui-btn-lg mt-5">{isChecking && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}{activity.type === 'apply' ? isChecking ? 'AI 正在评价' : '交给 AI 评价' : '检查答案'}</button>{error && <p role="alert" className="mt-3 text-xs text-mark">{error}</p>}</>
-      : <div className={`mt-5 border-l-2 p-4 ${result.correct ? 'border-accent' : 'border-mark'}`}><div className="flex items-center justify-between gap-3"><p className="flex items-center gap-2 text-xs font-bold">{result.correct ? <Check className="h-4 w-4 text-accent" /> : <X className="h-4 w-4 text-mark" />}{result.correct ? '已达到本项要求' : '这部分还需要理解'}</p><span className="margin-code">{result.score}</span></div><p className="mt-2 text-xs leading-5 ui-text-muted">{result.feedback}</p>{result.correction && <p className="mt-2 text-xs ui-text-muted"><strong>可参考：</strong><span className="target-lang">{result.correction}</span></p>}<p className="mt-2 text-xs ui-text-muted"><strong>下一步：</strong>{result.nextStep}</p><button type="button" onClick={() => ask.openAndAsk({ ...pageAskContext, scopeId: `${pageAskContext.scopeId}:feedback`, focusType: 'section', focusText: '当前练习与评价' }, '请结合本课规则、这道题和我的答案，具体解释我为什么对或错。再给一个不同语境的例子让我模仿。')} className="ui-link mt-4 flex items-center gap-1.5 text-xs"><HelpCircle className="h-3.5 w-3.5" />让 AI 解释这道题</button></div>}
+      : <div className={`mt-5 border-l-2 p-4 ${result.correct ? 'border-accent' : 'border-mark'}`}><div className="flex items-center justify-between gap-3"><p className="flex items-center gap-2 text-xs font-bold">{result.correct ? <Check className="h-4 w-4 text-accent" /> : <X className="h-4 w-4 text-mark" />}{result.correct ? '已达到本项要求' : '这部分还需要理解'}</p><span className="margin-code">{result.score}</span></div><p className="mt-2 text-xs leading-5 ui-text-muted">{result.feedback}</p>{result.correction && <p className="mt-2 text-xs ui-text-muted"><strong>可参考：</strong><span className="target-lang">{result.correction}</span></p>}<p className="mt-2 text-xs ui-text-muted"><strong>下一步：</strong>{result.nextStep}</p><button type="button" onClick={() => onExplain({ ...pageAskContext, scopeId: `${pageAskContext.scopeId}:feedback`, focusType: 'section', focusText: '当前练习与评价' }, '请结合本课规则、这道题和我的答案，具体解释我为什么对或错。再给一个不同语境的例子让我模仿。')} className="ui-link mt-4 flex items-center gap-1.5 text-xs"><HelpCircle className="h-3.5 w-3.5" />让 AI 解释这道题</button></div>}
   </div>
 }
 
-function LessonPlayer({ lesson, modelId, thinkingEffort, ask, onClose, onFinish, onPageContextChange, persistenceWarning }: {
+/** Keep the full validated set together with its source across reading and practice. */
+function LessonPlayer({ lesson, modelId, thinkingEffort, onExplain, onClose, onFinish, onPageContextChange, persistenceWarning }: {
   persistenceWarning: string | null
   lesson: LearningLesson
   modelId: string
   thinkingEffort: ThinkingEffort
-  ask: AskPanel
+  onExplain: AskPanel['openAndAsk']
   onClose: () => void
-  onFinish: (scores: Record<MasteryDimension, number>) => void
+  onFinish: (result: LessonResult) => void
   onPageContextChange: (context: AskContext) => void
 }) {
   const speech = useSpeech()
   const [phase, setPhase] = useState<'learn' | 'practice' | 'result'>('learn')
   const [activityIndex, setActivityIndex] = useState(0)
-  const [activities, setActivities] = useState<LearningActivity[]>([])
+  const [practice, setPractice] = useState<LearningPractice>({ activities: [] })
+  const { activities, isFallback } = practice
+  const ready = activities.length > 0
+  const practiceName = isFallback ? '本课固定校验题' : 'AI 引导练习'
   const [results, setResults] = useState<Record<string, number>>({})
   const [isGenerating, setIsGenerating] = useState(false)
   const [generationError, setGenerationError] = useState<string | null>(null)
@@ -286,13 +266,8 @@ function LessonPlayer({ lesson, modelId, thinkingEffort, ask, onClose, onFinish,
   const activity = activities[activityIndex]
   const lessonConcept = LEARNING_CONCEPTS.find((concept) => concept.id === lesson.conceptId)
   const prerequisiteTitles = lessonConcept?.prerequisites.map((id) => LEARNING_CONCEPTS.find((concept) => concept.id === id)?.title).filter(Boolean) ?? []
-  const scores = useMemo(() => Object.fromEntries(DIMENSIONS.map(({ id }) => {
-    const items = activities.filter((item) => item.dimension === id)
-    const total = items.reduce((sum, item) => sum + (results[item.id] ?? 0), 0)
-    return [id, items.length ? Math.round(total / items.length) : 0]
-  })) as Record<MasteryDimension, number>, [activities, results])
-  const scoreAverage = (scores.recognition + scores.understanding + scores.construction + scores.application) / 4
-  const lessonMastered = scoreAverage >= 70 && Math.min(scores.recognition, scores.understanding, scores.construction, scores.application) >= 50
+  const result = useMemo(() => scoreLesson(activities, results), [activities, results])
+  const { scores, mastered: lessonMastered } = result
   const lessonPageContext = useMemo<AskContext>(() => ({
     scopeId: `learning:${lesson.id}:${phase}`,
     source: 'learning',
@@ -303,7 +278,7 @@ function LessonPlayer({ lesson, modelId, thinkingEffort, ask, onClose, onFinish,
     lessonId: lesson.id,
     lessonTitle: lesson.title,
   }), [lesson.id, lesson.objective, lesson.reviewPrompt, lesson.situation, lesson.summary, lesson.title, phase, scores])
-  const finish = () => { onFinish(scores); setPhase('result') }
+  const finish = () => { onFinish(result); setPhase('result') }
   const preparePractice = async (enterWhenReady: boolean) => {
     generationControllerRef.current?.abort()
     const controller = new AbortController()
@@ -311,26 +286,19 @@ function LessonPlayer({ lesson, modelId, thinkingEffort, ask, onClose, onFinish,
     setIsGenerating(true)
     setGenerationError(null)
     try {
-      const recentPrompts = loadPracticeHistory(lesson.conceptId)
-      const response = await generateLearningPractice({
-        conceptId: lesson.conceptId,
-        recentPrompts,
-        diversitySeed: incrementStoredCounter(PRACTICE_VARIETY_KEY),
-        model: modelId || undefined,
-        thinkingEffort: thinkingEffort || undefined,
-      }, controller.signal)
-      if (response.activities.length !== DIMENSIONS.length) throw new Error('INCOMPLETE_PRACTICE')
-      if (!response.isFallback) savePracticeHistory(lesson.conceptId, response.activities.map((item) => item.prompt))
-      setActivities(response.activities)
+      const response = await generateLearningPractice(lesson, modelId, thinkingEffort, controller.signal)
+      if (controller.signal.aborted) return
+      setPractice(response)
       setResults({})
       setActivityIndex(0)
-      setGenerationError(response.isFallback ? 'AI 暂时没有生成出新练习，已切换到本课固定校验题；你仍可正常完成练习。' : null)
       if (enterWhenReady) setPhase('practice')
     } catch {
       if (!controller.signal.aborted) setGenerationError('AI 暂时没有生成出经过结构校验的新练习，请重试。课程讲解仍可正常阅读。')
     } finally {
-      if (generationControllerRef.current === controller) generationControllerRef.current = null
-      setIsGenerating(false)
+      if (generationControllerRef.current === controller) {
+        generationControllerRef.current = null
+        setIsGenerating(false)
+      }
     }
   }
   useEffect(() => {
@@ -341,29 +309,31 @@ function LessonPlayer({ lesson, modelId, thinkingEffort, ask, onClose, onFinish,
     if (phase !== 'practice') onPageContextChange(lessonPageContext)
   }, [lessonPageContext, onPageContextChange, phase])
   return <div className="flex h-full min-h-0 flex-col bg-surface">
-    <header className="flex shrink-0 items-center gap-3 border-b ui-rule px-4 py-3 sm:px-6"><button type="button" onClick={onClose} className="cursor-pointer rounded-md p-2 ui-text-muted hover:bg-muted-bg" aria-label="返回课程"><ArrowLeft className="h-4 w-4" /></button><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{lessonConcept && <span className="margin-code mr-2">{conceptCode(lessonConcept)}</span>}{lesson.title}</p><p className="margin-code mt-0.5">{phase === 'learn' ? '学习内容' : phase === 'practice' ? `AI 引导练习 ${activityIndex + 1} / ${activities.length}` : '本课结果'}</p></div><span className="flex items-center gap-1 text-[10px] ui-text-faint"><Clock3 className="h-3.5 w-3.5" />约 {lesson.estimatedMinutes} 分钟</span></header>
+    <header className="flex shrink-0 items-center gap-3 border-b ui-rule px-4 py-3 sm:px-6"><button type="button" onClick={onClose} className="cursor-pointer rounded-md p-2 ui-text-muted hover:bg-muted-bg" aria-label="返回课程"><ArrowLeft className="h-4 w-4" /></button><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold">{lessonConcept && <span className="margin-code mr-2">{conceptCode(lessonConcept)}</span>}{lesson.title}</p><p className="margin-code mt-0.5">{phase === 'learn' ? '学习内容' : phase === 'practice' ? `${practiceName} ${activityIndex + 1} / ${activities.length}` : '本课结果'}</p></div><span className="flex items-center gap-1 text-[10px] ui-text-faint"><Clock3 className="h-3.5 w-3.5" />约 {lesson.estimatedMinutes} 分钟</span></header>
     {persistenceWarning && <p role="alert" className="ui-danger-soft shrink-0 border-b px-4 py-2 text-xs leading-5 sm:px-6">{persistenceWarning}</p>}
     <div className="ui-scroll min-h-0 flex-1 overflow-y-auto">
       {phase === 'learn' && <article className="mx-auto max-w-3xl px-4 py-7 sm:px-8 sm:py-10"><p className="margin-code">本课目标</p><h2 className="mt-2 font-display text-2xl font-semibold leading-tight">{lesson.objective}</h2>{prerequisiteTitles.length > 0 && <p className="mt-3 text-[11px] ui-text-faint">前置知识：{prerequisiteTitles.join(' · ')}</p>}
         {lessonConcept && <details className="mt-5 rounded-md border ui-rule px-4 py-3"><summary className="cursor-pointer text-xs font-bold ui-text-muted">查看掌握标准</summary><div className="mt-3 grid gap-3 sm:grid-cols-2">{DIMENSIONS.map((item) => <div key={item.id}><p className="margin-code margin-code--accent">{item.label}</p><p className="mt-1 text-[11px] leading-5 ui-text-muted">{lessonConcept.mastery[item.id]}</p></div>)}</div></details>}
         <section className="mt-8 border-l-2 border-giltc pl-4"><h3 className="margin-code">场景</h3><p className="mt-1 text-sm leading-6 ui-text-muted">{lesson.situation}</p></section>
         <section className="mt-8"><h3 className="text-sm font-bold">观察与逐句拆解</h3><div className="mt-3 ui-divide-y border-y ui-rule">{lesson.examples.map((example, index) => { const speechId = `${lesson.id}-example-${index}`; return <div key={example.english} className="py-5"><div className="flex items-start gap-3"><p className="target-lang min-w-0 flex-1 text-lg">{example.english}</p><button type="button" onClick={() => speech.toggle(speechId, example.english, '课程例句')} aria-label={`朗读：${example.english}`} className={`cursor-pointer rounded-md border p-2 transition ${speech.activeId === speechId ? 'border-accent bg-accent-tint-hover-bg text-accent' : 'ui-rule ui-text-faint hover:text-accent'}`}><Volume2 className="h-4 w-4" /></button></div><p className="mt-1 text-xs ui-text-muted">{example.chinese}</p><dl className="mt-3 space-y-1.5">{example.parts.map((part) => { const [form, ...meaning] = part.split('='); return <div key={part} className="grid grid-cols-[minmax(5rem,auto)_1fr] gap-3 text-[11px] leading-5"><dt className="font-display font-semibold">{form.trim()}</dt><dd className="ui-text-muted">{meaning.join('=').trim() || '在句中共同完成这一表达作用'}</dd></div> })}</dl></div> })}</div><p className="mt-4 border-l-2 border-giltc bg-giltc/10 p-4 text-xs font-semibold leading-5 text-body/80">需要你发现：{lesson.observation}</p></section>
-        <section className="mt-9"><h3 className="text-sm font-bold">为什么这样表达</h3><div className="mt-3 space-y-5">{lesson.explanation.map((item) => <div key={item.title}><p className="text-xs font-bold text-ink-strong">{item.title}</p><p className="mt-1 text-sm leading-6 ui-text-muted">{item.body}</p></div>)}</div><button type="button" onClick={() => ask.openAndAsk({ ...lessonPageContext, scopeId: `${lessonPageContext.scopeId}:explanation`, focusType: 'section', focusText: '为什么这样表达' }, '我没有理解本课。请只围绕本课目标和例句，换一种更简单的方式分步骤解释，并补充一个新的生活化例子。')} className="ui-link mt-5 flex items-center gap-1.5 text-xs"><HelpCircle className="h-3.5 w-3.5" />让 AI 重新讲解这部分</button></section>
+        <section className="mt-9"><h3 className="text-sm font-bold">为什么这样表达</h3><div className="mt-3 space-y-5">{lesson.explanation.map((item) => <div key={item.title}><p className="text-xs font-bold text-ink-strong">{item.title}</p><p className="mt-1 text-sm leading-6 ui-text-muted">{item.body}</p></div>)}</div><button type="button" onClick={() => onExplain({ ...lessonPageContext, scopeId: `${lessonPageContext.scopeId}:explanation`, focusType: 'section', focusText: '为什么这样表达' }, '我没有理解本课。请只围绕本课目标和例句，换一种更简单的方式分步骤解释，并补充一个新的生活化例子。')} className="ui-link mt-5 flex items-center gap-1.5 text-xs"><HelpCircle className="h-3.5 w-3.5" />让 AI 重新讲解这部分</button></section>
         <section className="mt-9 grid gap-7 sm:grid-cols-2"><div><h3 className="text-sm font-bold">使用规则</h3><ol className="mt-3 space-y-2">{lesson.rules.map((rule, index) => <li key={rule} className="flex gap-2.5 text-xs leading-5 ui-text-muted"><span className="margin-code pt-px">{index + 1}</span>{rule}</li>)}</ol></div><div><h3 className="text-sm font-bold">易错对比</h3><div className="mt-3 space-y-3">{lesson.contrasts.map((item) => <div key={item.wrong} className="text-xs"><p className="target-lang text-mark line-through">{item.wrong}</p><p className="target-lang mt-1 font-semibold text-accent">{item.right}</p><p className="mt-1 leading-5 ui-text-muted">{item.reason}</p></div>)}</div></div></section>
         <details className="mt-9 border-y ui-rule py-4 text-xs"><summary className="flex cursor-pointer items-center gap-2 font-bold ui-text-muted"><ShieldCheck className="h-4 w-4 text-accent" />本课如何控制准确性</summary><p className="mt-3 leading-5 ui-text-muted">课程目标、规则、例句和易错点由项目固定提供，并校验课程前置关系与内容结构；AI 只能围绕这些内容生成新情境和反馈，不能修改知识规则。外部框架用于校准能力范围，不等于对每句话的逐条背书。</p><div className="mt-3 flex flex-col gap-2">{CURRICULUM_REFERENCES.map((reference) => <a key={reference.url} href={reference.url} target="_blank" rel="noreferrer" className="ui-link w-fit">{reference.title}</a>)}</div></details>
+        {isFallback && <p role="status" className="mt-6 text-xs ui-text-muted">已切换到本课固定校验题，开放题仍需 AI 评价。</p>}
         {generationError && <p role="alert" className="mt-6 border-l-2 border-mark bg-mark-tint-bg p-3 text-xs leading-5 text-mark">{generationError}</p>}
-        <div className="mt-8 flex flex-col items-end gap-2"><button type="button" disabled={isGenerating} onClick={() => { if (activities.length === DIMENSIONS.length) setPhase('practice'); else void preparePractice(true) }} className="ui-btn ui-btn-primary ui-btn-2xl">{isGenerating ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}{isGenerating ? 'AI 正在后台准备练习' : activities.length === DIMENSIONS.length ? '开始 AI 引导练习' : '重新准备 AI 练习'}</button><p className="text-[10px] ui-text-faint">打开课程后即开始准备；你可以先阅读，准备完成后直接进入</p></div>
+        <div className="mt-8 flex flex-col items-end gap-2"><button type="button" disabled={isGenerating} onClick={() => { if (ready) setPhase('practice'); else void preparePractice(true) }} className="ui-btn ui-btn-primary ui-btn-2xl">{isGenerating ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}{isGenerating ? 'AI 正在后台准备练习' : ready ? `开始 ${practiceName}` : '重新准备 AI 练习'}</button><p className="text-[10px] ui-text-faint">打开课程后即开始准备；你可以先阅读，准备完成后直接进入</p></div>
       </article>}
-      {phase === 'practice' && activity && <div className="mx-auto max-w-2xl px-4 py-8 sm:px-8 sm:py-12"><div className="mb-3 flex items-center gap-2 text-[11px] ui-text-muted"><Sparkles className="h-3.5 w-3.5 text-giltc" />本组题目根据本课内容即时生成，不会照搬上次题目</div><div className="mb-7 flex gap-1">{activities.map((item, index) => <span key={item.id} className={`h-1 flex-1 rounded-full ${index <= activityIndex ? 'bg-accent' : 'bg-muted-bg'}`} />)}</div><ActivityPlayer key={activity.id} activity={activity} conceptId={lesson.conceptId} lesson={lesson} modelId={modelId} thinkingEffort={thinkingEffort} ask={ask} onPageContextChange={onPageContextChange} onComplete={(score) => setResults((current) => ({ ...current, [activity.id]: score }))} />{results[activity.id] !== undefined && <div className="mt-6 flex justify-end">{activityIndex < activities.length - 1 ? <button type="button" onClick={() => setActivityIndex((index) => index + 1)} className="ui-btn ui-btn-primary ui-btn-lg">下一题<ArrowRight className="h-4 w-4" /></button> : <button type="button" onClick={finish} className="ui-btn ui-btn-primary ui-btn-lg">完成本课</button>}</div>}</div>}
+      {phase === 'practice' && activity && <div className="mx-auto max-w-2xl px-4 py-8 sm:px-8 sm:py-12"><div className="mb-3 flex items-center gap-2 text-[11px] ui-text-muted"><Sparkles className="h-3.5 w-3.5 text-giltc" />{isFallback ? '本组使用固定校验题，开放题仍需 AI 评价。' : '本组题目根据本课内容即时生成。'}</div><div className="mb-7 flex gap-1">{activities.map((item, index) => <span key={item.id} className={`h-1 flex-1 rounded-full ${index <= activityIndex ? 'bg-accent' : 'bg-muted-bg'}`} />)}</div><ActivityPlayer key={activity.id} activity={activity} conceptId={lesson.conceptId} lesson={lesson} modelId={modelId} thinkingEffort={thinkingEffort} onExplain={onExplain} onPageContextChange={onPageContextChange} onComplete={(score) => setResults((current) => ({ ...current, [activity.id]: score }))} />{results[activity.id] !== undefined && <div className="mt-6 flex justify-end">{activityIndex < activities.length - 1 ? <button type="button" onClick={() => setActivityIndex((index) => index + 1)} className="ui-btn ui-btn-primary ui-btn-lg">下一题<ArrowRight className="h-4 w-4" /></button> : <button type="button" onClick={finish} className="ui-btn ui-btn-primary ui-btn-lg">完成本课</button>}</div>}</div>}
       {phase === 'result' && <div className="mx-auto max-w-2xl px-4 py-10 text-center sm:px-8"><div className={`mx-auto flex h-14 w-14 items-center justify-center rounded-full border-2 ${lessonMastered ? 'border-accent text-accent' : 'border-giltc text-giltc'}`}>{lessonMastered ? <CheckCircle2 className="h-6 w-6" /> : <RotateCcw className="h-6 w-6" />}</div><h2 className="mt-4 font-display text-2xl font-semibold">{lessonMastered ? '本课已达到掌握标准' : '本课仍需巩固'}</h2><p className="mt-2 text-xs leading-5 ui-text-muted">{lessonMastered ? '四项能力均达到最低要求，系统已安排后续复习。' : '至少一项能力尚未达到要求，系统将在较近日期安排复习。'}</p><div className="mt-7 grid grid-cols-2 gap-3 sm:grid-cols-4">{DIMENSIONS.map((item) => <div key={item.id} className="border-t ui-rule pt-3"><p className="margin-code">{item.label}</p><p className="mt-1 font-display text-xl font-semibold">{scores[item.id]}</p></div>)}</div><div className="mt-8 text-left"><h3 className="text-sm font-bold">本课总结</h3><ul className="mt-3 space-y-2">{lesson.summary.map((item) => <li key={item} className="flex gap-2 text-xs leading-5 ui-text-muted"><Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />{item}</li>)}</ul><p className="mt-5 rounded-md border border-giltc/40 bg-giltc/10 p-4 text-xs leading-5 ui-text-muted"><strong>复习时尝试：</strong>{lesson.reviewPrompt}</p></div><button type="button" onClick={onClose} className="ui-btn ui-btn-primary ui-btn-lg mt-7 px-5">返回课程</button></div>}
     </div>
   </div>
 }
 
-export default function SystemLearning({ modelId, thinkingEffort, ask, onPageContextChange }: {
+/** Load lesson content on demand, independently of the chat and cloze sessions. */
+export default function SystemLearning({ modelId, thinkingEffort, onExplain, onPageContextChange }: {
   modelId: string
   thinkingEffort: ThinkingEffort
-  ask: AskPanel
+  onExplain: AskPanel['openAndAsk']
   onPageContextChange: (context: AskContext) => void
 }) {
   const learning = useSystemLearning()
@@ -442,7 +412,7 @@ export default function SystemLearning({ modelId, thinkingEffort, ask, onPageCon
       .catch(() => setCourseLoadError(true))
       .finally(() => setLoadingConceptId(null))
   }
-  if (activeLesson) return <LessonPlayer lesson={activeLesson} modelId={modelId} thinkingEffort={thinkingEffort} ask={ask} onPageContextChange={onPageContextChange} onClose={() => setActiveLesson(null)} onFinish={(scores) => learning.completeLesson(activeLesson.conceptId, scores)} persistenceWarning={learning.persistenceWarning} />
+  if (activeLesson) return <LessonPlayer lesson={activeLesson} modelId={modelId} thinkingEffort={thinkingEffort} onExplain={onExplain} onPageContextChange={onPageContextChange} onClose={() => setActiveLesson(null)} onFinish={(result) => learning.completeLesson(activeLesson.conceptId, result)} persistenceWarning={learning.persistenceWarning} />
   return <div className="ui-surface relative flex h-full min-h-0 flex-col overflow-hidden lg:flex-row">
     <LearningSidebar view={view} setView={setView} dueCount={learning.dueReviews.length} />
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

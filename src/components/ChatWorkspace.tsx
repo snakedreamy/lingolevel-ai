@@ -1,14 +1,12 @@
-// src/components/ChatWorkspace.tsx — 会话工作区：对话 + 旁批反馈
-// 会话状态（消息/分析历史）与输入草稿都收在这里；App 不再感知这些细节。
-// 移动端反馈入口放在对话工具栏，避免悬浮控件遮挡输入区；抽屉由工作区自己渲染。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ChatWindow from './ChatWindow'
 import AnalysisSidebar from './AnalysisSidebar'
 import { BottomDrawer } from './ui'
 import { useChatSession } from '../hooks/useChatSession'
-import type { AnalysisHistoryEntry, AskContext, AskFocusType, BrowserPrefs, Message, Scenario, ThinkingEffort } from '../types'
+import type { AnalysisHistoryEntry, AskContext, AskFocusType, DifficultyLevel, Message, Scenario, ThinkingEffort } from '../types'
 import type { AskPanel } from '../hooks/useAskPanel'
 
+/** Include the selected message even if it predates the server context window. */
 function buildChatAskContext(args: {
   messages: Message[]
   scenario: Scenario
@@ -18,8 +16,7 @@ function buildChatAskContext(args: {
   focusText?: string
   sourceMessage?: Message
 }): AskContext {
-  const visibleMessages = args.messages
-    .filter((message) => (message.role === 'user' || message.role === 'assistant') && message.content.trim())
+  const visibleMessages = args.messages.filter((message) => message.content.trim())
   const recentMessages = args.maxContextMessages === undefined
     ? visibleMessages
     : visibleMessages.slice(-args.maxContextMessages)
@@ -51,24 +48,28 @@ function buildChatAskContext(args: {
   }
 }
 
-export default function ChatWorkspace({ prefs, activeScenario, modelId, thinkingEffort, maxContextMessages, ask, onPageContextChange }: {
-  prefs: BrowserPrefs
+/** Share one session and feedback component across desktop and drawer layouts. */
+export default function ChatWorkspace({
+  level, sendOnCtrlEnter, activeScenario, modelId, thinkingEffort, maxContextMessages, onOpenAsk, onPageContextChange,
+}: {
+  level: DifficultyLevel
+  sendOnCtrlEnter: boolean
   activeScenario: Scenario
   modelId: string
   thinkingEffort: ThinkingEffort
   maxContextMessages?: number
-  ask: AskPanel
+  onOpenAsk: AskPanel['open']
   onPageContextChange: (context: AskContext) => void
 }) {
   const chat = useChatSession({
-    currentLevel: prefs.level,
+    currentLevel: level,
     activeScenario,
     maxContextMessages,
     modelId,
     thinkingEffort,
   })
   const {
-    messages, analysis, analysisHistory, selectedAnalysisIndex, persistenceWarning,
+    messages, analysisHistory, selectedAnalysisIndex, persistenceWarning,
     isChatLoading, isAnalysisLoading, resetConversation, sendMessage,
     regeneratableAssistantId, regenerateLastReply, retrySelectedAnalysis,
     showPreviousAnalysis, showNextAnalysis, showLatestAnalysis,
@@ -93,7 +94,7 @@ export default function ChatWorkspace({ prefs, activeScenario, modelId, thinking
     if (window.confirm('确定要清空当前对话，重新开始吗？')) void resetConversation()
   }
   const openFocusedAsk = (focusType: 'word' | 'sentence', focusText: string, sourceMessage: Message) => {
-    ask.open(buildChatAskContext({
+    onOpenAsk(buildChatAskContext({
       messages,
       scenario: activeScenario,
       maxContextMessages,
@@ -105,7 +106,7 @@ export default function ChatWorkspace({ prefs, activeScenario, modelId, thinking
   }
 
   const sidebarProps = {
-    analysis, analysisHistory, selectedAnalysisIndex,
+    analysis: selectedAnalysis?.analysis ?? null, analysisHistory, selectedAnalysisIndex,
     isLoading: isAnalysisLoading,
     onSelectSuggestion: handleSelectSuggestion,
     onPreviousAnalysis: showPreviousAnalysis,
@@ -131,7 +132,7 @@ export default function ChatWorkspace({ prefs, activeScenario, modelId, thinking
           regeneratableAssistantId={regeneratableAssistantId}
           onRegenerateMessage={() => { void regenerateLastReply() }}
           onOpenFeedback={() => setShowMobileSidebar(true)}
-          sendOnCtrlEnter={prefs.sendOnCtrlEnter}
+          sendOnCtrlEnter={sendOnCtrlEnter}
           persistenceWarning={persistenceWarning}
         />
       </div>

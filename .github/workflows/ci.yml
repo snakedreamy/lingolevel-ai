@@ -1,25 +1,86 @@
-name: ci
-
-# ----------------------------------------------------------------------
-# Quick CI: type-check and deterministic self-tests on every push / PR.
-# Cheap (~1-2 min) — runs in parallel with the docker-image workflow.
-# ----------------------------------------------------------------------
+name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
+  verify:
+    name: Verify Frontend, Rust Backend & E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
         with:
-          node-version: '22.19.0'
+          node-version: '24'
           cache: 'npm'
-      - run: npm ci
-      - run: npm run lint
-      - run: npm test
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Audit Rust dependencies with cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: backend/Cargo.toml
+          arguments: --config deny.toml
+
+      - name: Install frontend dependencies & run license guard, typecheck, unit tests, and build
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run lint:licenses
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Check Rust formatting & Clippy lints (-D warnings)
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo fmt --manifest-path backend/Cargo.toml -- --check
+          cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked
+
+      - name: Run Rust unit & integration tests (-D warnings)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path backend/Cargo.toml --locked
+
+      - name: Build release single binary (-D warnings)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo build --manifest-path backend/Cargo.toml --release --locked
+
+      - name: Setup Python Playwright for browser E2E smoke suite
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet playwright
+          if [ ! -x /usr/bin/google-chrome ]; then
+            .venv/bin/playwright install --with-deps chromium
+          fi
+
+      - name: Run HTTP & Chromium end-to-end smoke suite against release binary
+        run: |
+          BROWSER_BIN="/usr/bin/google-chrome"
+          if [ ! -x "$BROWSER_BIN" ]; then
+            BROWSER_BIN="$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          fi
+          .venv/bin/python tests/smoke.py --binary backend/target/release/lingolevel --browser "$BROWSER_BIN"

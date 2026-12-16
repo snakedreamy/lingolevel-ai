@@ -1,16 +1,14 @@
-// src/hooks/useBrowserPrefs.ts — 浏览器端偏好：等级/场景/模型/输入与发音习惯 + 主题
 import { useEffect, useState } from 'react'
 import type { BrowserPrefs, ThinkingEffort } from '../types'
 import { BROWSER_PREFS_KEY, DEFAULT_BROWSER_PREFS, isDifficultyLevel } from '../types'
 import { fetchServerConfig, type ServerConfig } from '../lib/api'
-import { loadStoredJson, saveStoredJson } from '../lib/storage'
+import { isStoredRecord, loadStoredJson, saveStoredJson } from '../lib/storage'
 
 const VALID_THINKING_EFFORTS = new Set<ThinkingEffort>(['', 'low', 'medium', 'high', 'xhigh', 'max'])
 
-function normalizeBrowserPrefs(value: unknown): Omit<BrowserPrefs, 'theme'> {
+function normalizeBrowserPrefs(v: unknown): Omit<BrowserPrefs, 'theme'> {
   const defaults = { ...DEFAULT_BROWSER_PREFS }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return defaults
-  const v = value as Record<string, unknown>
+  if (!isStoredRecord(v)) return defaults
   return {
     ...defaults,
     scenarioId: typeof v.scenarioId === 'string' ? v.scenarioId : defaults.scenarioId,
@@ -26,7 +24,7 @@ function normalizeBrowserPrefs(value: unknown): Omit<BrowserPrefs, 'theme'> {
   }
 }
 
-/** 主题由 index.html 的启动脚本持有；这里只做 React 侧的订阅与回写。 */
+/** Subscribe to the pre-paint controller without persisting system-driven changes. */
 function useTheme(): ['light' | 'dark', (next: 'light' | 'dark') => void] {
   const [theme, setThemeState] = useState<'light' | 'dark'>(() =>
     window.__theme?.get() ?? (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
@@ -40,6 +38,7 @@ function useTheme(): ['light' | 'dark', (next: 'light' | 'dark') => void] {
   return [theme, setTheme]
 }
 
+/** Keep non-secret preferences locally, but honor the server model list. */
 export function useBrowserPrefs() {
   const [stored, setStored] = useState<Omit<BrowserPrefs, 'theme'>>(() =>
     normalizeBrowserPrefs(loadStoredJson<unknown>(BROWSER_PREFS_KEY, null)))

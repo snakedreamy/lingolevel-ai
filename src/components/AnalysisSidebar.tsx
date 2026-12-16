@@ -36,7 +36,7 @@ function containsChinese(text: string) { return /[一-鿿]/.test(text) }
 
 function resolveExplanation(correction: GrammarCorrection, focus: ReturnType<typeof deriveLearningFocus>) {
   const explanation = correction.explanation.trim()
-  if (explanation && explanation !== 'No specific issues found.' && containsChinese(explanation)) return explanation
+  if (explanation && containsChinese(explanation)) return explanation
   if (correction.original.trim() === correction.corrected.trim()) {
     return '这句话本身已经可以直接使用，更值得做的是把它当成高频整句记住，再替换其中一个词继续练。'
   }

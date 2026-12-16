@@ -40,12 +40,12 @@ export interface Scenario {
 
 export interface Message {
   id: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant';
   content: string;
   timestamp: number;
-  translation?: string;
-  pronunciation?: string; // IPA phonetics
   isFallback?: boolean;
+  /** True when streaming aborted mid-reply rather than completing normally. */
+  interrupted?: boolean;
   /** True while the assistant message is still being streamed token-by-token. */
   streaming?: boolean;
 }
@@ -160,11 +160,11 @@ export interface AnalysisResult {
 
 export interface AnalysisHistoryEntry {
   id: string;
-  userMessageId?: string;
-  assistantMessageId?: string;
+  userMessageId: string;
+  assistantMessageId: string;
   userMessage: string;
   assistantMessage: string;
-  level?: DifficultyLevel;
+  level: DifficultyLevel;
   scenarioContext?: string;
   analysis: AnalysisResult;
   createdAt: number;

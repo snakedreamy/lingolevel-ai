@@ -42,12 +42,9 @@ export function removeOldestChatTurn(session: StoredChatSession): StoredChatSess
   const userMessage = session.messages[userIndex]
   const assistantMessage = session.messages[assistantIndex]
   const previousSelectedId = selectedEntryId(session)
-  const analysisHistory = session.analysisHistory.filter((entry) => {
-    const matchesIds = entry.userMessageId === userMessage.id || entry.assistantMessageId === assistantMessage.id
-    const matchesLegacyText = !entry.userMessageId && !entry.assistantMessageId
-      && entry.userMessage === userMessage.content && entry.assistantMessage === assistantMessage.content
-    return !matchesIds && !matchesLegacyText
-  })
+  const analysisHistory = session.analysisHistory.filter(
+    (entry) => entry.userMessageId !== userMessage.id && entry.assistantMessageId !== assistantMessage.id,
+  )
 
   return {
     ...session,

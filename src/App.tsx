@@ -1,4 +1,3 @@
-// src/App.tsx — 应用外壳：偏好、工作区切换、全局服务（发音/答疑）与各工作区的装配
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PropsWithChildren } from 'react'
 import { AppHeader, WorkspaceNav } from './components/AppShell'
@@ -36,6 +35,7 @@ function KeepMountedWorkspace({
   )
 }
 
+/** Keep workspaces mounted but expose only the active page to the tutor. */
 export default function App() {
   const { prefs, setPrefs, serverConfig, serverConfigError } = useBrowserPrefs()
   const activeScenario = useMemo<Scenario>(
@@ -45,14 +45,8 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [workspace, setWorkspace] = useState<Workspace>(loadWorkspace)
   const workspaceAskContextsRef = useRef<Partial<Record<Workspace, AskContext>>>({})
-  const setLearningAskContext = useCallback((context: AskContext) => {
-    workspaceAskContextsRef.current.learning = context
-  }, [])
-  const setChatAskContext = useCallback((context: AskContext) => {
-    workspaceAskContextsRef.current.chat = context
-  }, [])
-  const setFillBlankAskContext = useCallback((context: AskContext) => {
-    workspaceAskContextsRef.current['fill-blank'] = context
+  const setPageContext = useCallback((context: AskContext) => {
+    workspaceAskContextsRef.current[context.source] = context
   }, [])
   const speech = useSpeechPlayer({
     accent: prefs.speechAccent,
@@ -97,10 +91,13 @@ export default function App() {
         />
 
         <main className="app-main mx-auto flex min-h-0 w-full max-w-[1550px] flex-1 flex-col overflow-hidden px-2.5 py-2.5 sm:px-4 sm:py-4 md:px-6">
-          <WorkspaceNav workspace={workspace} onSelect={setWorkspace} />
+          <WorkspaceNav workspace={workspace} onSelect={(next) => {
+            if (next !== workspace) ask.close()
+            setWorkspace(next)
+          }} />
 
           <KeepMountedWorkspace active={workspace === 'learning'} className="min-h-0 flex-1 overflow-hidden">
-            <SystemLearning modelId={prefs.modelId} thinkingEffort={prefs.thinkingEffort} ask={ask} onPageContextChange={setLearningAskContext} />
+            <SystemLearning modelId={prefs.modelId} thinkingEffort={prefs.thinkingEffort} onExplain={ask.openAndAsk} onPageContextChange={setPageContext} />
           </KeepMountedWorkspace>
 
           <KeepMountedWorkspace
@@ -108,13 +105,14 @@ export default function App() {
             className="min-h-0 flex-1 overflow-hidden"
           >
             <ChatWorkspace
-              prefs={prefs}
+              level={prefs.level}
+              sendOnCtrlEnter={prefs.sendOnCtrlEnter}
               activeScenario={activeScenario}
               modelId={prefs.modelId}
               thinkingEffort={prefs.thinkingEffort}
               maxContextMessages={serverConfig?.maxContextMessages}
-              ask={ask}
-              onPageContextChange={setChatAskContext}
+              onOpenAsk={ask.open}
+              onPageContextChange={setPageContext}
             />
           </KeepMountedWorkspace>
 
@@ -128,13 +126,13 @@ export default function App() {
               modelId={prefs.modelId}
               thinkingEffort={prefs.thinkingEffort}
               onLevelChange={(level) => setPrefs((p) => ({ ...p, level }))}
-              ask={ask}
-              onPageContextChange={setFillBlankAskContext}
+              onOpenAsk={ask.open}
+              onPageContextChange={setPageContext}
             />
           </KeepMountedWorkspace>
         </main>
 
-        <AskAssistant isOpen={ask.isOpen} onClose={ask.close}
+        <AskAssistant key={ask.context?.scopeId} isOpen={ask.isOpen} onClose={ask.close}
           messages={ask.session.messages} isLoading={ask.session.isLoading}
           initialContext={ask.context}
           onAsk={ask.session.ask} onReset={ask.session.reset}
