@@ -1,9 +1,8 @@
-// src/components/AskAssistant.tsx — 答疑助手（非模态侧抽屉）
 import { useEffect, useRef, useState } from 'react'
 import { Send, RotateCcw, X } from './Icon'
 import type { AskContext, AskMessage } from '../types'
 import { renderMarkdown } from '../lib/markdown'
-import { isComposingKeyEvent } from '../lib/keyboard'
+import { shouldSendMessage } from '../lib/keyboard'
 import { SideDrawer, useSpeech } from './ui'
 import SpeechButton from './SpeechButton'
 
@@ -18,6 +17,7 @@ interface AskAssistantProps {
   sendOnCtrlEnter?: boolean
 }
 
+/** Display one tutor thread, with a removable snapshot of its originating page. */
 export default function AskAssistant({ isOpen, onClose, messages, isLoading, initialContext, onAsk, onReset, sendOnCtrlEnter = false }: AskAssistantProps) {
   const speech = useSpeech()
   const [question, setQuestion] = useState('')
@@ -95,9 +95,7 @@ export default function AskAssistant({ isOpen, onClose, messages, isLoading, ini
         <div className="flex gap-2">
           <textarea rows={1} value={question} onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => {
-              if (isComposingKeyEvent(e.nativeEvent)) return
-              const isSendCombo = sendOnCtrlEnter ? (e.ctrlKey || e.metaKey) : !e.shiftKey
-              if (e.key === 'Enter' && isSendCombo) { e.preventDefault(); submit() }
+              if (shouldSendMessage(e.nativeEvent, sendOnCtrlEnter)) { e.preventDefault(); submit() }
             }}
             placeholder={"问：为什么这样用？能再举一个例子吗？" + (sendOnCtrlEnter ? ' (Ctrl+Enter 发送)' : '')}
             className="ui-input flex-1 resize-none px-3 py-2 text-[13px]" />

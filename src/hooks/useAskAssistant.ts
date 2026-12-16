@@ -1,9 +1,9 @@
 import { useCallback, useRef, useState } from 'react'
-import type { AskContext, AskMessage } from '../types'
+import type { AskContext, AskMessage, DifficultyLevel, ThinkingEffort } from '../types'
 import { createMessageId } from '../lib/ids'
-import { streamAsk } from '../lib/api'
-import type { DifficultyLevel, ThinkingEffort } from '../types'
+import { modelOptions, streamSSE } from '../lib/api'
 
+/** Keep follow-ups in the current tutor thread and abort superseded requests. */
 export function useAskAssistant(args: { level: DifficultyLevel; modelId: string; thinkingEffort: ThinkingEffort; maxContextMessages?: number }) {
   const { level, modelId, thinkingEffort, maxContextMessages } = args
   const [messages, setMessages] = useState<AskMessage[]>([])
@@ -18,7 +18,7 @@ export function useAskAssistant(args: { level: DifficultyLevel; modelId: string;
     const assistantId = createMessageId('ask-assistant')
     const assistantMsg: AskMessage = { id: assistantId, role: 'assistant', content: '', timestamp: Date.now(), streaming: true }
     const completeHistory = messages
-      .filter((message) => !message.streaming && message.content.trim())
+      .filter((message) => !message.streaming && !message.isFallback && message.content.trim())
       .map(({ role, content }) => ({ role, content }))
     const history = options?.resetHistory
       ? []
@@ -32,8 +32,8 @@ export function useAskAssistant(args: { level: DifficultyLevel; modelId: string;
     abortRef.current = controller
 
     try {
-      await streamAsk(
-        { question: q, level, context, history, model: modelId || undefined, thinkingEffort: thinkingEffort || undefined },
+      await streamSSE('/api/ask',
+        { question: q, level, context, history, ...modelOptions(modelId, thinkingEffort) },
         {
           onDelta: (delta) => {
             setMessages((prev) => prev.map((m) => m.id === assistantId ? { ...m, content: m.content + delta } : m))
@@ -41,27 +41,16 @@ export function useAskAssistant(args: { level: DifficultyLevel; modelId: string;
           onDone: ({ isFallback }) => {
             setMessages((prev) => prev.map((m) => m.id === assistantId ? { ...m, streaming: false, isFallback } : m))
           },
-          onError: (msg) => {
-            setMessages((prev) => prev.map((m) => m.id === assistantId
-              ? { ...m, streaming: false, content: m.content || (msg === 'ASK_UPSTREAM_UNAVAILABLE'
-                ? '这次 AI 没有返回有效的课程讲解，请稍后重试或切换模型。'
-                : '答疑服务暂时不可用，请稍后重试。') }
-              : m))
-          },
         },
         controller.signal,
       )
     } catch (err) {
-      const aborted = controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')
+      if (controller.signal.aborted) return
+      const error = err instanceof Error && err.message === 'ASK_UPSTREAM_UNAVAILABLE'
+        ? '这次 AI 没有返回有效的课程讲解，请稍后重试或切换模型。'
+        : '答疑服务暂时不可用，请稍后重试。'
       setMessages((prev) => prev.map((m) => m.id === assistantId
-        ? {
-          ...m,
-          streaming: false,
-          content: aborted
-            ? (m.content || '')
-            : (m.content || '抱歉，答疑服务暂时不可用，请重试。'),
-          isFallback: !aborted,
-        }
+        ? { ...m, streaming: false, content: m.content || error, isFallback: true }
         : m))
     } finally {
       if (abortRef.current === controller) {
@@ -71,11 +60,6 @@ export function useAskAssistant(args: { level: DifficultyLevel; modelId: string;
     }
   }, [level, isLoading, maxContextMessages, messages, modelId, thinkingEffort])
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort()
-    setMessages((prev) => prev.map((m) => m.streaming ? { ...m, streaming: false } : m))
-  }, [])
-
   const reset = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
@@ -83,5 +67,5 @@ export function useAskAssistant(args: { level: DifficultyLevel; modelId: string;
     setMessages([])
   }, [])
 
-  return { messages, isLoading, ask, stop, reset }
+  return { messages, isLoading, ask, reset }
 }

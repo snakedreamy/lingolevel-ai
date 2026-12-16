@@ -1,5 +1,5 @@
 // src/components/AppShell.tsx — 页头与工作区导航
-import { HelpCircle, Moon, Settings, Sun, Volume2 } from './Icon'
+import { BrandMark, HelpCircle, Moon, Settings, Sun, Volume2 } from './Icon'
 import { Dropdown, useSpeech } from './ui'
 import type { BrowserPrefs } from '../types'
 
@@ -22,11 +22,14 @@ export function AppHeader({
   const speech = useSpeech()
   return (
     <header className="app-header relative z-30 flex w-full flex-shrink-0 items-center justify-between gap-2 border-b-2 bg-page px-3 py-2.5 sm:px-6 sm:py-3">
-      <div className="flex min-w-0 items-baseline gap-2.5">
-        <h1 className="truncate font-display text-lg font-semibold leading-none tracking-tight sm:text-xl">
-          LingoLevel&nbsp;AI
-        </h1>
-        <span className="margin-code hidden sm:inline">语法 · 对话 · 练习</span>
+      <div className="flex min-w-0 items-center gap-2.5">
+        <BrandMark className="h-7 w-7 shrink-0 rounded-[6.5px] border ui-rule sm:h-8 sm:w-8 sm:rounded-[7.5px]" />
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <h1 className="truncate font-display text-lg font-semibold leading-none tracking-tight sm:text-xl">
+            LingoLevel&nbsp;AI
+          </h1>
+          <span className="margin-code hidden sm:inline">语法 · 对话 · 练习</span>
+        </div>
       </div>
 
       <div className="flex flex-shrink-0 items-center gap-1.5 sm:gap-2">

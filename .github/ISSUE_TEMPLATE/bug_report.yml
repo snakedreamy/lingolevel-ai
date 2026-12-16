@@ -1,0 +1,49 @@
+name: Bug Report
+description: "Report a reproducible defect in LingoLevel AI"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security reminder:** **Never paste real `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MIMO_TTS_API_KEY`, proxy credentials, or `.env.local` files** into an issue. For security vulnerabilities, see [SECURITY.md](../../SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: LingoLevel Version & Commit
+      description: Output of `lingolevel --version` or the version shown under Settings → 服务连接信息.
+      placeholder: "lingolevel 0.2.0 (abcd1234)"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Method
+      options:
+        - Prebuilt single binary / systemd (Linux)
+        - Container (ghcr.io / Docker / Podman)
+        - Built from source
+        - macOS / Windows binary
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Architecture, Browser & Provider Protocol
+      placeholder: "Ubuntu 24.04 x86_64 · Chrome 135 · PROVIDER=openai"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal Reproduction Steps
+      description: Exact steps and sanitized configuration flags needed to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual vs. Expected Behavior
+      description: What happened, what you expected instead, and any relevant sanitized log lines.
+    validations:
+      required: true

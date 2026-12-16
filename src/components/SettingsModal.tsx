@@ -118,6 +118,12 @@ export default function SettingsModal({
             {serverConfig ? (
               <>
                 <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+                  <ConfigRow
+                    label="Version"
+                    value={serverConfig.commit && serverConfig.commit !== 'unknown'
+                      ? `v${serverConfig.version} (${serverConfig.commit})`
+                      : `v${serverConfig.version}`}
+                  />
                   <ConfigRow label="Provider" value={PROVIDER_LABELS[serverConfig.provider]} />
                   <ConfigRow label="Base URL" value={serverConfig.baseUrl} />
                   <ConfigRow label="Chat model" value={serverConfig.chatModel} />

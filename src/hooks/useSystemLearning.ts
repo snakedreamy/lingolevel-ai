@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LEARNING_CONCEPTS, LEARNING_ROUTES } from '../data/learningCurriculum'
-import type { MasteryDimension } from '../data/learningLessons'
-import { loadStoredJson, saveStoredJson } from '../lib/storage'
+import type { LessonResult } from '../lib/learningPractice'
+import { isStoredRecord, loadStoredJson, saveStoredJson } from '../lib/storage'
 
 export type LearningStatus = 'not_started' | 'learning' | 'completed'
 
@@ -23,7 +23,7 @@ interface StoredLearningState {
   progress: Record<string, ConceptLearningProgress>
 }
 
-const STORAGE_KEY = 'lingolevel_system_learning_v1'
+const STORAGE_KEY = 'lingolevel_system_learning'
 const EMPTY_STATE: StoredLearningState = { version: 1, selectedRouteId: 'sentence-building', progress: {} }
 const CONCEPT_IDS = new Set(LEARNING_CONCEPTS.map((concept) => concept.id))
 const ROUTE_IDS = new Set(LEARNING_ROUTES.map((route) => route.id))
@@ -38,8 +38,8 @@ function storedDate(value: unknown): string | undefined {
 }
 
 function normalizeProgress(conceptId: string, value: unknown): ConceptLearningProgress {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return emptyProgress(conceptId)
-  const item = value as Record<string, unknown>
+  if (!isStoredRecord(value)) return emptyProgress(conceptId)
+  const item = value
   return {
     conceptId,
     status: typeof item.status === 'string' && LEARNING_STATUSES.has(item.status as LearningStatus)
@@ -57,11 +57,11 @@ function normalizeProgress(conceptId: string, value: unknown): ConceptLearningPr
 
 function loadState(): StoredLearningState {
   const stored = loadStoredJson<unknown>(STORAGE_KEY, null)
-  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return { ...EMPTY_STATE, progress: {} }
-  const value = stored as Record<string, unknown>
+  if (!isStoredRecord(stored)) return { ...EMPTY_STATE, progress: {} }
+  const value = stored
   if (value.version !== 1) return { ...EMPTY_STATE, progress: {} }
   const progress: Record<string, ConceptLearningProgress> = {}
-  if (typeof value.progress === 'object' && value.progress !== null && !Array.isArray(value.progress)) {
+  if (isStoredRecord(value.progress)) {
     for (const [conceptId, item] of Object.entries(value.progress)) {
       if (CONCEPT_IDS.has(conceptId)) progress[conceptId] = normalizeProgress(conceptId, item)
     }
@@ -87,6 +87,7 @@ function emptyProgress(conceptId: string): ConceptLearningProgress {
   }
 }
 
+/** Keep course progress and review scheduling separate from other workspaces. */
 export function useSystemLearning() {
   const [state, setState] = useState<StoredLearningState>(loadState)
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null)
@@ -96,16 +97,12 @@ export function useSystemLearning() {
     setPersistenceWarning(saved ? null : '浏览器无法保存学习进度，刷新页面后本次进度可能丢失。')
   }, [state])
 
-  const update = useCallback((recipe: (current: StoredLearningState) => StoredLearningState) => {
-    setState((current) => recipe(current))
+  const setSelectedRouteId = useCallback((selectedRouteId: string) => {
+    setState((current) => ({ ...current, selectedRouteId }))
   }, [])
 
-  const setSelectedRouteId = useCallback((selectedRouteId: string) => {
-    update((current) => ({ ...current, selectedRouteId }))
-  }, [update])
-
   const startConcept = useCallback((conceptId: string) => {
-    update((current) => {
+    setState((current) => {
       const existing = current.progress[conceptId] ?? emptyProgress(conceptId)
       return {
         ...current,
@@ -115,24 +112,21 @@ export function useSystemLearning() {
         },
       }
     })
-  }, [update])
+  }, [])
 
-  const completeLesson = useCallback((conceptId: string, scores: Record<MasteryDimension, number>) => {
-    update((current) => {
+  const completeLesson = useCallback((conceptId: string, { scores, mastered, reviewDays }: LessonResult) => {
+    setState((current) => {
       const existing = current.progress[conceptId] ?? emptyProgress(conceptId)
-      const average = (scores.recognition + scores.understanding + scores.construction + scores.application) / 4
-      const minimum = Math.min(scores.recognition, scores.understanding, scores.construction, scores.application)
       const now = new Date()
-      const reviewDelay = average >= 85 && minimum >= 70 ? 7 : average >= 70 && minimum >= 50 ? 3 : 1
       const nextReview = new Date(now)
-      nextReview.setDate(nextReview.getDate() + reviewDelay)
+      nextReview.setDate(nextReview.getDate() + reviewDays)
       return {
         ...current,
         progress: {
           ...current.progress,
           [conceptId]: {
             ...existing,
-            status: average >= 70 && minimum >= 50 ? 'completed' : 'learning',
+            status: mastered ? 'completed' : 'learning',
             recognitionScore: Math.max(existing.recognitionScore, scores.recognition),
             understandingScore: Math.max(existing.understandingScore, scores.understanding),
             constructionScore: Math.max(existing.constructionScore, scores.construction),
@@ -144,7 +138,7 @@ export function useSystemLearning() {
         },
       }
     })
-  }, [update])
+  }, [])
 
   const dueReviews = useMemo(() => {
     const now = Date.now()

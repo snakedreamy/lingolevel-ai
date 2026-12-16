@@ -1,11 +1,8 @@
-// src/components/ChatWindow.tsx
-// 版式：对话是一张带行号的练习纸。左侧 gilt 行号标明轮次，AI 回复用斜体衬线，
-// 用户的话加朱色侧线——不是聊天软件，是一页被批注过的会话作业。
 import React, { useEffect, useRef, useState } from 'react'
 import { BookOpen, Languages, Copy, Send, Mic, MicOff, RefreshCw, HelpCircle } from './Icon'
 import type { Message, Scenario } from '../types'
 import { createSpeechRecognition, type SpeechRecognition } from '../lib/speech'
-import { isComposingKeyEvent } from '../lib/keyboard'
+import { shouldSendMessage } from '../lib/keyboard'
 import { useSpeech } from './ui'
 import SpeechButton from './SpeechButton'
 
@@ -76,16 +73,8 @@ function ChatMessageList({
 
       {messages.map((message) => {
         const isUser = message.role === 'user'
+        const retry = message.isFallback || message.interrupted
         const speechId = `chat:${message.id}`
-        if (message.role === 'system') {
-          return (
-            <div key={message.id} className="my-4 flex items-center gap-3 animate-fade-in" role="note">
-              <span aria-hidden="true" className="h-px flex-1 bg-muted-bg" />
-              <span className="text-[11px] tracking-wide ui-text-faint">{message.content}</span>
-              <span aria-hidden="true" className="h-px flex-1 bg-muted-bg" />
-            </div>
-          )
-        }
 
         turn += 1
         return (
@@ -96,17 +85,17 @@ function ChatMessageList({
 
             <div className={`min-w-0 max-w-[86%] flex-1 sm:max-w-[78%] ${isUser ? 'border-r-2 border-mark pr-3 text-right sm:pr-4' : 'border-l ui-rule pl-3 sm:pl-4'}`}>
               <div className={`flex items-center gap-2 ${isUser ? 'flex-row-reverse' : ''}`}>
-                <span className={`margin-code ${message.isFallback ? 'margin-code--scarlet' : ''}`}>
-                  {isUser ? '你' : message.isFallback ? '教师 · 备用回复' : '教师'}
+                <span className={`margin-code ${retry ? 'margin-code--scarlet' : ''}`}>
+                  {isUser ? '你' : message.interrupted ? '教师 · 回复中断' : message.isFallback ? '教师 · 备用回复' : '教师'}
                 </span>
                 <div className={`message-actions flex items-center gap-1 transition-opacity ${isUser ? 'flex-row-reverse' : ''}`}>
                   {!isUser && message.id === regeneratableAssistantId && (
                     <button onClick={onRegenerateMessage}
                       className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-semibold ui-text-faint transition-colors hover:bg-muted-bg hover:text-accent"
-                      title={message.isFallback ? '重试回复' : '换一个回答'}
-                      aria-label={message.isFallback ? '重试回复' : '换一个回答'}>
+                      title={retry ? '重试回复' : '换一个回答'}
+                      aria-label={retry ? '重试回复' : '换一个回答'}>
                       <RefreshCw className="h-3 w-3" />
-                      {message.isFallback ? '重试' : '换一个'}
+                      {retry ? '重试' : '换一个'}
                     </button>
                   )}
                   <SpeechButton active={speech.activeId === speechId}
@@ -229,6 +218,7 @@ interface ChatWindowProps {
   persistenceWarning?: string | null
 }
 
+/** Render the shared desktop and mobile conversation and composer. */
 export default function ChatWindow({
   messages, onSendMessage, isLoading, activeScenario, onResetChat, inputRef, inputText, setInputText,
   onWordClick, onSelectSentence, regeneratableAssistantId, onRegenerateMessage, onOpenFeedback, sendOnCtrlEnter = false,
@@ -303,11 +293,7 @@ export default function ChatWindow({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isComposingKeyEvent(e.nativeEvent)) return
-    // sendOnCtrlEnter 模式：仅 Ctrl/Cmd+Enter 发送，裸 Enter 换行
-    // 默认模式：裸 Enter 发送，Shift+Enter 换行
-    const isSendCombo = sendOnCtrlEnter ? (e.ctrlKey || e.metaKey) : !e.shiftKey
-    if (e.key === 'Enter' && isSendCombo) {
+    if (shouldSendMessage(e.nativeEvent, sendOnCtrlEnter)) {
       e.preventDefault()
       if (!inputText.trim() || isLoading) return
       onSendMessage(inputText)

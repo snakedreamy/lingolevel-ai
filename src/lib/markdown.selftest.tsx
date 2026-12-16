@@ -8,6 +8,17 @@ if (process.argv[2] === '--render') {
   assert.equal(renderToStaticMarkup(renderMarkdown('')), '')
   assert.match(renderToStaticMarkup(renderMarkdown('**bold**')), /<strong\b[^>]*>bold<\/strong>/)
 
+  const safe = renderToStaticMarkup(renderMarkdown('<img src=x onerror=alert(1)> **ok**'))
+  assert.ok(safe.includes('&lt;img'))
+  assert.doesNotMatch(safe, /<img\b/i)
+  for (const url of ['javascript:alert', 'data:text/html,test', '//example.com', 'file:///tmp/x', '/relative']) {
+    assert.doesNotMatch(renderToStaticMarkup(renderMarkdown('[link](' + url + ')')), /<a\b/i, url)
+  }
+  for (const url of ['https://example.com', 'http://example.com', 'mailto:example@example.com']) {
+    const html = renderToStaticMarkup(renderMarkdown('[link](' + url + ')'))
+    assert.ok(html.includes('href="' + url + '"') && html.includes('rel="noreferrer"'), url)
+  }
+
   for (const fence of ['```', '```js', '```c++', '```c#', '```python title=x', '```typescript title="two words"']) {
     for (const closed of [true, false]) {
       for (const newline of ['\n', '\r\n']) {
@@ -25,7 +36,7 @@ if (process.argv[2] === '--render') {
   }
   assert.match(renderToStaticMarkup(renderMarkdown('Before\n```c++')), /<code><\/code><\/pre>$/)
 } else {
-  // 同步解析死循环会阻塞计时器，因此在独立 Node 进程中限制渲染时间。
+  // A synchronous parser loop would also block an in-process timeout.
   const result = spawnSync(process.execPath, [
     '--import', import.meta.resolve('tsx'), fileURLToPath(import.meta.url), '--render',
   ], { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' })

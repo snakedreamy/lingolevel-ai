@@ -1,6 +1,3 @@
-// src/components/FillBlankPractice.tsx
-// 版式：一张油印练习卷。题干是超大斜体衬线句，空格是手写空线；
-// 答对空线转墨绿，答错朱笔批注——整页只有这一处色彩判断。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, BookOpenCheck, Check, CheckCircle2,
@@ -8,7 +5,7 @@ import {
   TextCursorInput, TriangleAlert, XCircle,
 } from './Icon'
 import { LEVELS } from '../data/levels'
-import { useFillBlankPractice } from '../hooks/useFillBlankPractice'
+import { fullSentence, useFillBlankPractice } from '../hooks/useFillBlankPractice'
 import { isComposingKeyEvent } from '../lib/keyboard'
 import { FILL_BLANK_MAX_COUNT, FILL_BLANK_MIN_COUNT } from '../types'
 import type { AskContext, DifficultyLevel, FillBlankCard, FillBlankFocus, FillBlankProgress, ThinkingEffort } from '../types'
@@ -22,7 +19,7 @@ interface FillBlankPracticeProps {
   modelId: string
   thinkingEffort: ThinkingEffort
   onLevelChange: (level: DifficultyLevel) => void
-  ask: AskPanel
+  onOpenAsk: AskPanel['open']
   onPageContextChange: (context: AskContext) => void
 }
 
@@ -41,17 +38,14 @@ const FOCUS_OPTIONS: Array<{ id: FillBlankFocus; label: string; detail: string; 
   },
 ]
 
-function fullSentence(card: FillBlankCard) {
-  return card.sentence.replace('{{blank}}', card.answer)
-}
-
+/** Reflect the visible cloze state without exposing an unanswered solution. */
 function buildFillBlankAskContext(args: {
   phase: 'setup' | 'loading' | 'active' | 'complete'
   level: DifficultyLevel
   count: number
   focus: FillBlankFocus
   cards: FillBlankCard[]
-  progress: Record<string, FillBlankProgress>
+  stats: ReturnType<typeof useFillBlankPractice>['stats']
   currentIndex: number
   card: FillBlankCard | null
   item?: FillBlankProgress
@@ -73,20 +67,8 @@ function buildFillBlankAskContext(args: {
     }
   }
   if (args.phase === 'complete') {
-    const firstTry = args.cards.filter((card) => {
-      const item = args.progress[card.id]
-      return item?.status === 'correct' && item.attempts === 0
-    }).length
-    const corrected = args.cards.filter((card) => {
-      const item = args.progress[card.id]
-      return item?.status === 'correct' && item.attempts > 0
-    }).length
-    const revealed = args.cards.filter((card) => args.progress[card.id]?.status === 'revealed').length
-    const review = args.cards
-      .filter((card) => {
-        const item = args.progress[card.id]
-        return item && (item.attempts > 0 || item.status === 'revealed')
-      })
+    const { firstTry, corrected, revealed, reviewCards } = args.stats
+    const review = reviewCards
       .map((card) => `${fullSentence(card)}｜${card.translation}｜答案：${card.answer} ${card.phonetic}｜${card.grammarPoint}`)
     return {
       scopeId: `fill-blank:complete:${args.cards.map((card) => card.id).join(',')}`,
@@ -275,6 +257,7 @@ function LoadingView({ count, persistenceWarning }: { count: number; persistence
   )
 }
 
+/** Render one cloze session across screen sizes and input methods. */
 export default function FillBlankPractice(props: FillBlankPracticeProps) {
   const speech = useSpeech()
   const practice = useFillBlankPractice({ level: props.level, modelId: props.modelId, thinkingEffort: props.thinkingEffort })
@@ -289,7 +272,7 @@ export default function FillBlankPractice(props: FillBlankPracticeProps) {
     count: practice.count,
     focus: practice.focus,
     cards: practice.cards,
-    progress: practice.progress,
+    stats: practice.stats,
     currentIndex: practice.currentIndex,
     card: practice.currentCard,
     item: practice.currentProgress,
@@ -303,7 +286,7 @@ export default function FillBlankPractice(props: FillBlankPracticeProps) {
     practice.focus,
     practice.phase,
     practice.practiceLevel,
-    practice.progress,
+    practice.stats,
     props.level,
     showHint,
   ])
@@ -340,10 +323,7 @@ export default function FillBlankPractice(props: FillBlankPracticeProps) {
 
   if (practice.phase === 'complete') {
     const score = practice.stats.total ? Math.round((practice.stats.firstTry / practice.stats.total) * 100) : 0
-    const reviewCards = practice.cards.filter((card) => {
-      const item = practice.progress[card.id]
-      return item && (item.attempts > 0 || item.status === 'revealed')
-    })
+    const { reviewCards } = practice.stats
     return (
       <div className="fill-blank-enter ui-surface ui-scroll mx-auto h-full w-full max-w-5xl overflow-y-auto p-5 sm:p-9">
         <div className="mx-auto max-w-3xl">
@@ -422,8 +402,7 @@ export default function FillBlankPractice(props: FillBlankPracticeProps) {
           {practice.cards.map((entry, index) => {
             const state = practice.progress[entry.id]
             const active = index === practice.currentIndex
-            const firstAnsweringIndex = practice.cards.findIndex((card) => practice.progress[card.id]?.status === 'answering')
-            const reachable = index <= (firstAnsweringIndex < 0 ? practice.cards.length - 1 : firstAnsweringIndex)
+            const reachable = index <= practice.maxReachableIndex
             return (
               <li ref={active ? activeStepRef : undefined} key={entry.id}>
                 <button type="button" disabled={!reachable} onClick={() => practice.goTo(index)}
@@ -508,7 +487,7 @@ export default function FillBlankPractice(props: FillBlankPracticeProps) {
                     </span>
                   </div>
                   <div className="mt-3">
-                    <button type="button" onClick={() => props.ask.open({
+                    <button type="button" onClick={() => props.onOpenAsk({
                       ...pageAskContext,
                       scopeId: `${pageAskContext.scopeId}:word:${card.answer}`,
                       focusType: 'word',

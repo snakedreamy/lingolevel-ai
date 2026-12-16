@@ -1,6 +1,5 @@
-// src/hooks/useChatSession.ts — moved from features/chat/
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { sendAnalyze, streamChat } from '../lib/api'
+import { modelOptions, postJson, streamSSE } from '../lib/api'
 import { createMessageId } from '../lib/ids'
 import { hasOrphanedUserMessage, removeOldestChatTurn, trimChatSessionToBudget } from '../lib/chatSessionStorage'
 import type { StoredChatSession } from '../lib/chatSessionStorage'
@@ -9,7 +8,7 @@ import type { AnalysisHistoryEntry, AnalysisResult, DifficultyLevel, Message, Sc
 import { isDifficultyLevel } from '../types'
 
 const CHAT_VARIETY_KEY = 'lingolevel_chat_variety'
-const CHAT_SESSION_KEY = 'lingolevel_chat_session_v1'
+const CHAT_SESSION_KEY = 'lingolevel_chat_session'
 
 function isText(value: unknown): value is string {
   return typeof value === 'string'
@@ -19,6 +18,7 @@ function isTextArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isText)
 }
 
+/** Validate the same analysis shape on receipt and when restoring older sessions. */
 function isAnalysisResult(value: unknown): value is AnalysisResult {
   if (!isStoredRecord(value) || !isText(value.translation) || !Array.isArray(value.grammarCorrections)
     || !isStoredRecord(value.assistantReplyInsight) || !Array.isArray(value.keyWords) || !isTextArray(value.suggestions)) return false
@@ -36,36 +36,38 @@ function isAnalysisResult(value: unknown): value is AnalysisResult {
 
 function storedMessage(value: unknown): Message | null {
   if (!isStoredRecord(value) || !isText(value.id) || !isText(value.content)
-    || (value.role !== 'user' && value.role !== 'assistant' && value.role !== 'system')
+    || (value.role !== 'user' && value.role !== 'assistant')
     || typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) return null
   return {
     id: value.id,
     role: value.role,
     content: value.content,
     timestamp: value.timestamp,
-    translation: isText(value.translation) ? value.translation : undefined,
-    pronunciation: isText(value.pronunciation) ? value.pronunciation : undefined,
     isFallback: value.isFallback === true,
+    interrupted: value.interrupted === true || undefined,
   }
 }
 
 function storedAnalysisEntry(value: unknown): AnalysisHistoryEntry | null {
-  if (!isStoredRecord(value) || !isText(value.id) || !isText(value.userMessage)
-    || !isText(value.assistantMessage) || !isAnalysisResult(value.analysis)
+  if (!isStoredRecord(value) || !isText(value.id)
+    || !isText(value.userMessageId) || !isText(value.assistantMessageId)
+    || !isText(value.userMessage) || !isText(value.assistantMessage)
+    || !isDifficultyLevel(value.level) || !isAnalysisResult(value.analysis)
     || typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)) return null
   return {
     id: value.id,
-    userMessageId: isText(value.userMessageId) ? value.userMessageId : undefined,
-    assistantMessageId: isText(value.assistantMessageId) ? value.assistantMessageId : undefined,
+    userMessageId: value.userMessageId,
+    assistantMessageId: value.assistantMessageId,
     userMessage: value.userMessage,
     assistantMessage: value.assistantMessage,
-    level: isDifficultyLevel(value.level) ? value.level : undefined,
+    level: value.level,
     scenarioContext: isText(value.scenarioContext) ? value.scenarioContext : undefined,
     analysis: value.analysis,
     createdAt: value.createdAt,
   }
 }
 
+/** Never restore a different scenario or a partially written turn. */
 function loadChatSession(scenarioId: string): StoredChatSession | null {
   const value = loadStoredJson<unknown>(CHAT_SESSION_KEY, null)
   if (!isStoredRecord(value) || value.version !== 1 || value.scenarioId !== scenarioId
@@ -99,19 +101,18 @@ function getStarterMessage(scenario: Scenario, diversitySeed: number): string {
 
 function trimChatContext(messages: Message[], max?: number) {
   const context = messages
-    .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
+    .filter((m) => !m.interrupted)
+    .map((m) => ({ role: m.role, content: m.content }))
   return max === undefined ? context : context.slice(-max)
 }
 
+/** Own chat, queued analysis and their shared session lifetime. */
 export function useChatSession(args: { currentLevel: DifficultyLevel; activeScenario: Scenario; maxContextMessages?: number; modelId: string; thinkingEffort: ThinkingEffort }) {
   const { currentLevel, activeScenario, maxContextMessages, modelId, thinkingEffort } = args
   const [initialSession] = useState(() => loadChatSession(activeScenario.id))
   const [messages, setMessages] = useState<Message[]>(() => initialSession?.messages ?? [])
   const [analysisHistory, setAnalysisHistory] = useState<AnalysisHistoryEntry[]>(() => initialSession?.analysisHistory ?? [])
   const [selectedAnalysisIndex, setSelectedAnalysisIndex] = useState(() => initialSession?.selectedAnalysisIndex ?? 0)
-  const [analysis, setAnalysis] = useState<AnalysisResult | null>(() =>
-    initialSession?.analysisHistory[initialSession.selectedAnalysisIndex]?.analysis ?? null)
   const [isChatLoading, setIsChatLoading] = useState(false)
   const [isAnalysisLoading, setIsAnalysisLoading] = useState(false)
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null)
@@ -146,7 +147,6 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
       content: getStarterMessage(activeScenario, diversitySeed),
       timestamp: Date.now(),
     }])
-    setAnalysis(null)
     setAnalysisHistory([])
     setSelectedAnalysisIndex(0)
     setIsChatLoading(false)
@@ -205,10 +205,10 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
       setMessages(candidate.messages)
       setAnalysisHistory(candidate.analysisHistory)
       setSelectedAnalysisIndex(candidate.selectedAnalysisIndex)
-      setAnalysis(candidate.analysisHistory[candidate.selectedAnalysisIndex]?.analysis ?? null)
     }
   }, [activeScenario.id, analysisHistory, messagePersistenceRevision, selectedAnalysisIndex])
 
+  /** Ignore stale streams after regeneration or scenario changes. */
   const streamAssistantReply = useCallback(async (args: {
     contextMessages: Message[]
     assistantId: string
@@ -220,16 +220,14 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
     const controller = new AbortController()
     abortRef.current = controller
     let assistantContent = ''
-    let isFallback = false
 
     try {
-      await streamChat(
+      await streamSSE('/api/chat',
         {
           messages: trimChatContext(contextMessages, maxContextMessages),
           level,
           scenarioInfo: activeScenario.id === 'free_chat' ? null : activeScenario,
-          model: modelId || undefined,
-          thinkingEffort: thinkingEffort || undefined,
+          ...modelOptions(modelId, thinkingEffort),
           diversitySeed: diversitySeedRef.current,
         },
         {
@@ -238,17 +236,10 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
             assistantContent += delta
             setMessages((prev) => prev.map((m) => m.id === assistantId ? { ...m, content: assistantContent } : m))
           },
-          onDone: ({ isFallback: fb, timestamp }) => {
+          onDone: ({ isFallback, timestamp }) => {
             if (sessionIdRef.current !== sessionId || requestIdRef.current !== requestId) return
-            isFallback = !!fb
             setMessages((prev) => prev.map((m) => m.id === assistantId
               ? { ...m, streaming: false, isFallback, timestamp: timestamp || m.timestamp } : m))
-          },
-          onError: () => {
-            if (sessionIdRef.current !== sessionId || requestIdRef.current !== requestId) return
-            setMessages((prev) => prev.map((m) => m.id === assistantId
-              ? { ...m, streaming: false, content: m.content || '抱歉，当前 AI 服务暂时不可用，请稍后重试。', isFallback: true }
-              : m))
           },
         },
         controller.signal,
@@ -258,7 +249,7 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
       if (sessionIdRef.current !== sessionId || requestIdRef.current !== requestId) return null
       console.error(err)
       setMessages((prev) => prev.map((m) => m.id === assistantId
-        ? { ...m, streaming: false, content: '抱歉，当前 AI 服务暂时不可用，请稍后重试。', isFallback: true }
+        ? { ...m, streaming: false, content: m.content || '抱歉，当前 AI 服务暂时不可用，请稍后重试。', interrupted: m.content ? true : undefined }
         : m))
       return null
     } finally {
@@ -270,6 +261,7 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
     return assistantContent || null
   }, [activeScenario, maxContextMessages, modelId, thinkingEffort])
 
+  /** A regenerated reply invalidates the earlier analysis, even if it finishes later. */
   const enqueueAnalysis = useCallback((args: {
     entryId?: string
     userMessageId: string
@@ -296,14 +288,16 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
       analysisControllerByMessageRef.current.set(versionKey, controller)
       try {
         if (sessionIdRef.current !== args.sessionId || analysisVersionRef.current.get(versionKey) !== version) return
-        const nextAnalysis = await sendAnalyze({
+        const response = await postJson('/api/analyze', {
           userMessage: args.userMessage,
           assistantMessage: args.assistantMessage,
           level: args.level,
-          model: modelId || undefined,
-          thinkingEffort: thinkingEffort || undefined,
+          ...modelOptions(modelId, thinkingEffort),
           scenarioContext: args.scenarioContext,
         }, controller.signal)
+        if (!response.ok) throw new Error('ANALYZE_FAILED')
+        const nextAnalysis: unknown = await response.json()
+        if (!isAnalysisResult(nextAnalysis)) throw new Error('ANALYZE_FAILED')
         if (sessionIdRef.current !== args.sessionId || analysisVersionRef.current.get(versionKey) !== version) return
 
         const historyEntry: AnalysisHistoryEntry = {
@@ -317,7 +311,6 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
           analysis: nextAnalysis,
           createdAt: args.createdAt ?? Date.now(),
         }
-        setAnalysis(nextAnalysis)
         setAnalysisHistory((prev) => {
           const existingIndex = prev.findIndex((entry) => entry.id === entryId)
           const next = existingIndex >= 0
@@ -382,9 +375,8 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
   }, [activeScenario, currentLevel, enqueueAnalysis, isChatLoading, messages, streamAssistantReply])
 
   const regeneratableAssistantId = useMemo(() => {
-    const visible = messages.filter((message) => message.role !== 'system')
-    const assistant = visible.at(-1)
-    const user = visible.at(-2)
+    const assistant = messages.at(-1)
+    const user = messages.at(-2)
     return assistant?.role === 'assistant' && !assistant.streaming && user?.role === 'user'
       ? assistant.id
       : null
@@ -393,10 +385,8 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
   const regenerateLastReply = useCallback(async () => {
     if (!regeneratableAssistantId || isChatLoading) return
     const assistantIndex = messages.findIndex((message) => message.id === regeneratableAssistantId)
-    if (assistantIndex < 0) return
-    let userIndex = assistantIndex - 1
-    while (userIndex >= 0 && messages[userIndex].role === 'system') userIndex -= 1
-    const userMessage = messages[userIndex]
+    if (assistantIndex <= 0) return
+    const userMessage = messages[assistantIndex - 1]
     if (!userMessage || userMessage.role !== 'user') return
 
     const sessionId = sessionIdRef.current
@@ -416,11 +406,10 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
       const remaining = analysisHistory.filter((entry) => entry.id !== existingEntry.id)
       setAnalysisHistory(remaining)
       setSelectedAnalysisIndex(Math.max(0, remaining.length - 1))
-      setAnalysis(remaining.at(-1)?.analysis ?? null)
     }
 
     setMessages((prev) => prev.map((message) => message.id === regeneratableAssistantId
-      ? { ...message, content: '', streaming: true, isFallback: false, timestamp: Date.now() }
+      ? { ...message, content: '', streaming: true, isFallback: false, interrupted: undefined, timestamp: Date.now() }
       : message))
     setIsChatLoading(true)
 
@@ -454,38 +443,31 @@ export function useChatSession(args: { currentLevel: DifficultyLevel; activeScen
     if (!entry) return
     enqueueAnalysis({
       entryId: entry.id,
-      userMessageId: entry.userMessageId ?? entry.id,
-      assistantMessageId: entry.assistantMessageId ?? entry.id,
+      userMessageId: entry.userMessageId,
+      assistantMessageId: entry.assistantMessageId,
       userMessage: entry.userMessage,
       assistantMessage: entry.assistantMessage,
-      level: entry.level ?? currentLevel,
+      level: entry.level,
       scenarioContext: entry.scenarioContext,
       createdAt: entry.createdAt,
       sessionId: sessionIdRef.current,
     })
-  }, [analysisHistory, currentLevel, enqueueAnalysis, isAnalysisLoading, selectedAnalysisIndex])
-
-  const showAnalysisAtIndex = useCallback((index: number) => {
-    const entry = analysisHistory[index]
-    if (!entry) return
-    setSelectedAnalysisIndex(index)
-    setAnalysis(entry.analysis)
-  }, [analysisHistory])
+  }, [analysisHistory, enqueueAnalysis, isAnalysisLoading, selectedAnalysisIndex])
 
   const showPreviousAnalysis = useCallback(() => {
-    if (selectedAnalysisIndex > 0) showAnalysisAtIndex(selectedAnalysisIndex - 1)
-  }, [selectedAnalysisIndex, showAnalysisAtIndex])
+    if (selectedAnalysisIndex > 0) setSelectedAnalysisIndex(selectedAnalysisIndex - 1)
+  }, [selectedAnalysisIndex])
 
   const showNextAnalysis = useCallback(() => {
-    if (selectedAnalysisIndex < analysisHistory.length - 1) showAnalysisAtIndex(selectedAnalysisIndex + 1)
-  }, [analysisHistory.length, selectedAnalysisIndex, showAnalysisAtIndex])
+    if (selectedAnalysisIndex < analysisHistory.length - 1) setSelectedAnalysisIndex(selectedAnalysisIndex + 1)
+  }, [analysisHistory.length, selectedAnalysisIndex])
 
   const showLatestAnalysis = useCallback(() => {
-    if (analysisHistory.length > 0) showAnalysisAtIndex(analysisHistory.length - 1)
-  }, [analysisHistory.length, showAnalysisAtIndex])
+    if (analysisHistory.length > 0) setSelectedAnalysisIndex(analysisHistory.length - 1)
+  }, [analysisHistory.length])
 
   return {
-    messages, analysis, analysisHistory, selectedAnalysisIndex, persistenceWarning,
+    messages, analysisHistory, selectedAnalysisIndex, persistenceWarning,
     isChatLoading, isAnalysisLoading, resetConversation, sendMessage,
     regeneratableAssistantId, regenerateLastReply, retrySelectedAnalysis,
     showPreviousAnalysis, showNextAnalysis, showLatestAnalysis,

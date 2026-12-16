@@ -1,72 +1,45 @@
-# syntax=docker/dockerfile:1.7
-# ----------------------------------------------------------------------
-# lingolevel-ai: multi-stage Docker build
-# Stage 1 — install deps and build the frontend bundle
-# Stage 2 — production runtime with only what's needed
-# ----------------------------------------------------------------------
+# Stage 1: Validate licenses, typecheck, run unit tests, build SPA bundle, and export curriculum
+FROM node:24-alpine AS web-builder
+WORKDIR /build
 
-ARG NODE_VERSION=22.19.0
-
-# ---------- Stage 1: builder ----------
-FROM node:${NODE_VERSION}-bookworm-slim AS builder
-
-WORKDIR /app
-
-# Install OS deps needed by esbuild / node-gyp (kept minimal).
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
- && rm -rf /var/lib/apt/lists/*
-
-# Copy manifests first to leverage Docker layer cache.
 COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
-# Install full deps (including dev deps for the build).
-RUN npm ci --no-audit --no-fund
+COPY index.html tsconfig.json vite.config.ts ./
+COPY public ./public
+COPY src ./src
+COPY scripts ./scripts
+RUN npm run lint:licenses && npm run lint && npm test && npm run build
 
-# Copy the rest of the source.
-COPY . .
+# Stage 2: Compile a static musl Rust single binary with embedded frontend assets & curriculum
+FROM rust:alpine AS rust-builder
+RUN apk add --no-cache build-base
+WORKDIR /build
 
-# Build the production bundle: frontend assets + bundled server.
-# `npm run build` (from package.json) runs:
-#   - vite build  → dist/{index.html,assets/*}
-#   - esbuild server/index.ts → dist/server.cjs
-RUN npm run build
+ARG LINGOLEVEL_BUILD_COMMIT=unknown
+ENV LINGOLEVEL_BUILD_COMMIT=${LINGOLEVEL_BUILD_COMMIT}
 
-# ---------- Stage 2: runtime ----------
-FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+COPY backend/Cargo.toml backend/Cargo.lock backend/build.rs ./backend/
+COPY backend/src ./backend/src
+COPY --from=web-builder /build/dist ./dist
+COPY --from=web-builder /build/backend/generated ./backend/generated
 
-WORKDIR /app
+RUN TARGET="$(rustc -vV | sed -n 's/^host: //p')" \
+    && RUSTFLAGS="-C target-feature=+crt-static -D warnings" \
+       cargo build --release --locked --manifest-path backend/Cargo.toml --target "${TARGET}" \
+    && cp "/build/backend/target/${TARGET}/release/lingolevel" /build/lingolevel \
+    && strip /build/lingolevel
 
-# Run as a non-root user for least-privilege.
-RUN groupadd --system --gid 1001 lingolevel \
- && useradd  --system --uid 1001 --gid lingolevel lingolevel \
- && mkdir -p /app/dist \
- && chown -R lingolevel:lingolevel /app
+# Stage 3: Shell-less, non-root, --read-only compatible scratch runtime image
+FROM scratch
 
-# Install only production deps in the runtime image.
-COPY --chown=lingolevel:lingolevel package.json package-lock.json ./
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/* \
- && npm ci --omit=dev --no-audit --no-fund \
- && npm cache clean --force
+USER 65532:65532
+ENV BIND_HOST=0.0.0.0
+ENV PORT=59100
 
-# Copy the build output from the builder stage.
-COPY --from=builder --chown=lingolevel:lingolevel /app/dist ./dist
+COPY --from=rust-builder /build/lingolevel /lingolevel
 
-# Ensure the server enters production mode (serves static dist/, no Vite dev middleware).
-ENV NODE_ENV=production
-
-# Drop privileges.
-USER lingolevel
-
-# Document the port. The actual value is read from $PORT at runtime
-# (defaults to 59100 — see server/index.ts and .env.example).
 EXPOSE 59100
-
-# Lightweight liveness check using the server-config echo endpoint.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://127.0.0.1:'+(process.env.PORT||59100)+'/api/server-config',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"
-
-# Run as a node process so signals (SIGTERM) are handled correctly.
-CMD ["node", "dist/server.cjs"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["/lingolevel", "--healthcheck"]
+ENTRYPOINT ["/lingolevel"]

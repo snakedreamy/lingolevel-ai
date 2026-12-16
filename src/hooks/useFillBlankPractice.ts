@@ -1,12 +1,13 @@
+import { normalizeAnswer } from '../lib/normalizeAnswer'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { generateFillBlank } from '../lib/api'
+import { modelOptions, postJson } from '../lib/api'
 import { incrementStoredCounter, isStoredRecord, loadStoredJson, saveStoredJson } from '../lib/storage'
 import { FILL_BLANK_MAX_COUNT, FILL_BLANK_MIN_COUNT, isDifficultyLevel } from '../types'
 import type { DifficultyLevel, FillBlankCard, FillBlankFocus, FillBlankProgress, ThinkingEffort } from '../types'
 
 const HISTORY_KEY = 'lingolevel_fill_blank_history'
 const VARIETY_KEY = 'lingolevel_fill_blank_variety'
-const SESSION_KEY = 'lingolevel_fill_blank_session_v1'
+const SESSION_KEY = 'lingolevel_fill_blank_session'
 const MAX_HISTORY = 100
 
 type PracticePhase = 'setup' | 'loading' | 'active' | 'complete'
@@ -27,6 +28,17 @@ interface StoredFillBlankSession {
 
 const FOCUS_IDS = new Set<FillBlankFocus>(['mixed', 'vocabulary', 'grammar'])
 const PROGRESS_STATUSES = new Set<FillBlankProgress['status']>(['answering', 'correct', 'revealed'])
+
+/** The same completed sentence feeds history, review and learner questions. */
+export function fullSentence(card: FillBlankCard): string {
+  return card.sentence.replace('{{blank}}', card.answer)
+}
+
+/** Restored sessions and all navigation controls stop at the first unanswered item. */
+function navigationLimit(cards: FillBlankCard[], progress: Record<string, FillBlankProgress>) {
+  const first = cards.findIndex((card) => progress[card.id]?.status === 'answering')
+  return { allSettled: first < 0, maxReachableIndex: first < 0 ? cards.length - 1 : first }
+}
 
 function storedText(value: unknown): value is string {
   return typeof value === 'string'
@@ -56,6 +68,7 @@ function storedProgress(value: unknown): FillBlankProgress | null {
   return { input: value.input, attempts: value.attempts, status: value.status as FillBlankProgress['status'] }
 }
 
+/** Only restore complete, internally consistent version 1 sessions. */
 export function loadFillBlankSession(defaultLevel: DifficultyLevel): StoredFillBlankSession {
   const empty: StoredFillBlankSession = {
     version: 1,
@@ -93,12 +106,10 @@ export function loadFillBlankSession(defaultLevel: DifficultyLevel): StoredFillB
     if (!item) return { ...empty, level, count, focus }
     progress[card.id] = item
   }
-  const firstAnsweringIndex = cards.findIndex((card) => progress[card.id].status === 'answering')
-  const allSettled = firstAnsweringIndex < 0
+  const { allSettled, maxReachableIndex } = navigationLimit(cards, progress)
   const requestedIndex = typeof value.currentIndex === 'number' && Number.isSafeInteger(value.currentIndex)
     ? value.currentIndex
     : 0
-  const maxReachableIndex = allSettled ? cards.length - 1 : firstAnsweringIndex
   return {
     version: 1,
     phase: value.phase === 'complete' && allSettled ? 'complete' : 'active',
@@ -115,10 +126,6 @@ export function loadFillBlankSession(defaultLevel: DifficultyLevel): StoredFillB
   }
 }
 
-function normalizeAnswer(value: string): string {
-  return value.trim().toLowerCase().replace(/[’]/g, "'").replace(/[.!?,;:]+$/g, '')
-}
-
 function loadHistory(): string[] {
   const value = loadStoredJson<unknown>(HISTORY_KEY, [])
   return Array.isArray(value)
@@ -126,6 +133,7 @@ function loadHistory(): string[] {
     : []
 }
 
+/** Own the current cloze set, its per-card attempts and its separate history. */
 export function useFillBlankPractice(args: { level: DifficultyLevel; modelId: string; thinkingEffort: ThinkingEffort }) {
   const { level, modelId, thinkingEffort } = args
   const [initialSession] = useState(() => loadFillBlankSession(level))
@@ -174,15 +182,21 @@ export function useFillBlankPractice(args: { level: DifficultyLevel; modelId: st
     setFallbackCount(0)
     try {
       const history = loadHistory()
-      const result = await generateFillBlank({
+      const response = await postJson('/api/fill-blank', {
         count,
         level,
         focus,
         recentSentences: history,
-        model: modelId || undefined,
-        thinkingEffort: thinkingEffort || undefined,
+        ...modelOptions(modelId, thinkingEffort),
         diversitySeed: incrementStoredCounter(VARIETY_KEY),
       }, controller.signal)
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null)
+        if (payload?.error === 'INSUFFICIENT_FILL_BLANK_CARDS') throw new Error('CARD_COUNT_MISMATCH')
+        throw new Error('FILL_BLANK_GENERATION_FAILED')
+      }
+      const result: { cards: FillBlankCard[]; isFallback?: boolean; fallbackCount?: number } = await response.json()
+      if (controller.signal.aborted) return
       if (result.cards.length !== count) throw new Error('CARD_COUNT_MISMATCH')
       const initialProgress = Object.fromEntries(result.cards.map((card) => [card.id, {
         input: '', attempts: 0, status: 'answering' as const,
@@ -196,7 +210,7 @@ export function useFillBlankPractice(args: { level: DifficultyLevel; modelId: st
       setPhase('active')
       saveStoredJson(HISTORY_KEY, [
         ...history,
-        ...result.cards.map((card) => card.sentence.replace('{{blank}}', card.answer)),
+        ...result.cards.map(fullSentence),
       ].slice(-MAX_HISTORY))
     } catch (err) {
       if (controller.signal.aborted) return
@@ -248,14 +262,12 @@ export function useFillBlankPractice(args: { level: DifficultyLevel; modelId: st
     else setCurrentIndex((index) => index + 1)
   }, [cards.length, currentIndex, currentProgress])
 
+  const { maxReachableIndex } = navigationLimit(cards, progress)
   const goTo = useCallback((index: number) => {
-    if (!Number.isSafeInteger(index) || index < 0 || index >= cards.length) return
-    const firstAnsweringIndex = cards.findIndex((card) => progress[card.id]?.status === 'answering')
-    const maxReachableIndex = firstAnsweringIndex < 0 ? cards.length - 1 : firstAnsweringIndex
-    if (index > maxReachableIndex) return
+    if (!Number.isSafeInteger(index) || index < 0 || index > maxReachableIndex) return
     setCurrentIndex(index)
     setPhase('active')
-  }, [cards, progress])
+  }, [maxReachableIndex])
 
   const resetToSetup = useCallback(() => {
     controllerRef.current?.abort()
@@ -274,12 +286,16 @@ export function useFillBlankPractice(args: { level: DifficultyLevel; modelId: st
     const firstTry = values.filter((item) => item.status === 'correct' && item.attempts === 0).length
     const corrected = values.filter((item) => item.status === 'correct' && item.attempts > 0).length
     const revealed = values.filter((item) => item.status === 'revealed').length
-    return { firstTry, corrected, revealed, total: cards.length }
+    const reviewCards = cards.filter((card) => {
+      const item = progress[card.id]
+      return item && (item.attempts > 0 || item.status === 'revealed')
+    })
+    return { firstTry, corrected, revealed, total: cards.length, reviewCards }
   }, [cards, progress])
 
   return {
     phase, count, setCount, focus, setFocus, cards, progress, currentCard, currentProgress,
-    currentIndex, practiceLevel, error, persistenceWarning, isFallback, fallbackCount, stats,
+    currentIndex, maxReachableIndex, practiceLevel, error, persistenceWarning, isFallback, fallbackCount, stats,
     start, updateInput, submit, reveal, next, goTo, resetToSetup,
   }
 }

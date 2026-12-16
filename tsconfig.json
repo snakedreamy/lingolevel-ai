@@ -16,6 +16,14 @@
     "noUnusedParameters": true,
     "allowJs": false,
     "jsx": "react-jsx",
-    "noEmit": true
-  }
+    "noEmit": true,
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src",
+    "scripts",
+    "vite.config.ts"
+  ]
 }

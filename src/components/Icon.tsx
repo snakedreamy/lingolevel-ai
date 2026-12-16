@@ -1,7 +1,5 @@
 // src/components/Icon.tsx
-// 项目全部图标集中在此：统一 1.8px 线宽、方端点，向旧版教科书的插图线条靠拢。
-// 之所以不用 lucide-react 的具体图标，是为了让 `Scenario.icon` 的数据形状
-// （`LucideIcon` 组件）原样保留——本文件的组件与之签名兼容，可整体替换。
+// 项目全部图标集中在此：统一 1.8px 线宽、方端点，匹配讲义教材的线条质感。
 import type { ComponentProps, FC } from 'react'
 
 type IconProps = ComponentProps<'svg'>
@@ -25,6 +23,23 @@ function Glyph({ children, ...props }: IconProps) {
 }
 
 type Icon = FC<IconProps>
+
+export const BrandMark: Icon = (p) => (
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" aria-hidden="true" {...p}>
+    <rect width="128" height="128" rx="29" fill="#FFE9CF" />
+    <g transform="translate(.5 4)">
+      <path
+        fill="#242739"
+        fill-rule="evenodd"
+        d="M28 72C25 43 37 17 57 17C83 17 69 55 46 77Q50 87 60 85Q70 83 75 57Q77 48 85 48Q96 48 92 61L87 78Q85 86 93 81L107 71Q113 67 113 75C111 91 85 109 73 93C59 108 40 106 33 89Q18 102 14 92Q12 85 28 72ZM42 61C52 51 65 28 56 28Q46 30 42 61Z"
+      />
+      <path
+        fill="#F05B36"
+        d="M79 28C79 19 86 15 94 15C104 15 110 20 110 28C110 36 104 40 94 40H90L78 45L82 36Q79 33 79 28Z"
+      />
+    </g>
+  </svg>
+)
 
 export const ArrowLeft: Icon = (p) => <Glyph {...p}><path d="M19 12H5" /><path d="M11 6l-6 6 6 6" /></Glyph>
 export const ArrowRight: Icon = (p) => <Glyph {...p}><path d="M5 12h14" /><path d="M13 6l6 6-6 6" /></Glyph>

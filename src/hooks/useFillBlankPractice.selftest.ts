@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { loadFillBlankSession } from './useFillBlankPractice'
+import { fullSentence, loadFillBlankSession } from './useFillBlankPractice'
 
 const card = {
   id: 'card-1',
@@ -63,5 +63,15 @@ const accepted = loadFillBlankSession('primary_low')
 assert.equal(accepted.phase, 'active')
 assert.equal(accepted.cards.length, 3)
 assert.ok(accepted.cards.every((item) => item.focusType === 'vocabulary'))
+
+assert.equal(fullSentence(card), 'I practice every day.')
+stored = { ...accepted, phase: 'complete', currentIndex: 2 }
+assert.equal(loadFillBlankSession('primary_low').currentIndex, 0)
+assert.equal(loadFillBlankSession('primary_low').phase, 'active')
+stored = {
+  ...accepted, currentIndex: 2,
+  progress: { ...accepted.progress, 'card-1': { input: 'practice', attempts: 0, status: 'correct' } },
+}
+assert.equal(loadFillBlankSession('primary_low').currentIndex, 1)
 
 console.log('Fill-blank stored session self-test OK')

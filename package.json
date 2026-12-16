@@ -1,47 +1,39 @@
 {
   "name": "lingolevel-ai",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
     "predev": "npm run validate:data",
-    "dev": "tsx watch server/index.ts",
-    "build": "npm run validate:data && vite build && esbuild server/index.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "start": "NODE_ENV=production node dist/server.cjs",
+    "dev": "vite",
+    "build": "npm run validate:data && vite build && node --import tsx scripts/export-curriculum.ts",
     "clean": "rm -rf dist",
+    "lint:licenses": "node scripts/check-licenses.mjs",
     "lint": "tsc --noEmit",
-    "test": "npm run validate:data && npm run test:providers && npm run test:storage && npm run test:fill-blank && npm run test:tts && npm run test:ui",
-    "validate:data": "tsx src/data/learningData.selftest.ts && tsx server/learningPractice.selftest.ts",
-    "test:providers": "tsx providers/normalize.selftest.ts && tsx providers/retry.selftest.ts && tsx providers/openai-compatible.selftest.ts && tsx server/middleware/apiLimiter.selftest.ts",
-    "test:storage": "tsx src/lib/chatSessionStorage.selftest.ts",
-    "test:fill-blank": "tsx server/fillBlank.selftest.ts && tsx src/hooks/useFillBlankPractice.selftest.ts",
-    "test:tts": "tsx src/lib/tts/fallback.selftest.ts && tsx src/lib/tts/api.selftest.ts && tsx providers/tts/mimo.selftest.ts",
-    "test:ui": "tsx src/lib/keyboard.selftest.ts && tsx src/lib/markdown.selftest.tsx"
+    "test": "npm run validate:data && npm run test:storage && npm run test:fill-blank && npm run test:tts && npm run test:ui",
+    "validate:data": "node --import tsx src/data/learningData.selftest.ts",
+    "test:storage": "node --import tsx src/lib/chatSessionStorage.selftest.ts",
+    "test:fill-blank": "node --import tsx src/hooks/useFillBlankPractice.selftest.ts",
+    "test:tts": "node --import tsx src/lib/tts/fallback.selftest.ts && node --import tsx src/lib/tts/api.selftest.ts",
+    "test:ui": "node --import tsx src/lib/keyboard.selftest.ts && node --import tsx src/lib/markdown.selftest.tsx"
   },
   "dependencies": {
     "@fontsource-variable/newsreader": "^5.3.0",
-    "@tailwindcss/vite": "^4.3.3",
-    "@vitejs/plugin-react": "^6.1.2",
-    "dotenv": "^18.0.7",
-    "express": "^5.3.0",
-    "express-rate-limit": "^8.7.1",
-    "helmet": "^8.3.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "undici": "^8.11.2",
-    "vite": "^8.3.4"
+    "react-dom": "^19.3.0"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
+    "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "esbuild": "^0.28.2",
+    "@vitejs/plugin-react": "^6.1.2",
     "tailwindcss": "^4.3.2",
     "tsx": "^4.23.15",
-    "typescript": "~7.0.2"
+    "typescript": "~7.0.2",
+    "vite": "^8.3.4"
   }
 }

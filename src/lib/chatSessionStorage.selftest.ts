@@ -23,6 +23,7 @@ function turn(index: number): { messages: Message[]; entry: AnalysisHistoryEntry
       assistantMessageId: assistant.id,
       userMessage: user.content,
       assistantMessage: assistant.content,
+      level: 'junior',
       analysis,
       createdAt: index,
     },

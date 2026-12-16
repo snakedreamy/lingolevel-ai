@@ -1,4 +1,4 @@
-import { synthesizeSpeech } from '../api'
+import { postJson } from '../api'
 import { TtsError } from './types'
 import type { TtsProvider, TtsSpeakInput } from './types'
 
@@ -10,6 +10,7 @@ function apiPlaybackAvailable(): boolean {
     && typeof URL.revokeObjectURL === 'function'
 }
 
+/** Unlock media inside the original click before starting the network request. */
 async function unlockAudioPlayback(audio: HTMLAudioElement, signal: AbortSignal): Promise<void> {
   if (signal.aborted) throw new TtsError('canceled')
   audio.muted = true
@@ -42,7 +43,11 @@ export const apiTtsProvider: TtsProvider = {
 
     let blob: Blob
     try {
-      blob = await synthesizeSpeech({ text, language, speed }, signal)
+      const response = await postJson('/api/tts', { text, language, speed }, signal)
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/')) {
+        throw new TtsError('service-unavailable')
+      }
+      blob = await response.blob()
     } catch (error) {
       if (signal.aborted) throw new TtsError('canceled')
       throw error instanceof TtsError ? error : new TtsError('service-unavailable')
