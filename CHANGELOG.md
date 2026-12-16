@@ -2,7 +2,7 @@
 
 All notable changes to `lingolevel-ai` are documented in this file. Published release sections are append-only; newer releases are added at the top.
 
-## [0.2.0] - 2026-12-15
+## [0.2.0] - 2026-12-16
 
 ### Highlights
 
