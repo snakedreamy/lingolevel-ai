@@ -21,7 +21,7 @@
     "test:ui": "node --import tsx src/lib/keyboard.selftest.ts && node --import tsx src/lib/markdown.selftest.tsx"
   },
   "dependencies": {
-    "@fontsource-variable/newsreader": "^5.3.1",
+    "@fontsource-variable/newsreader": "^6.0.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
